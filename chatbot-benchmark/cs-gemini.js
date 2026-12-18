@@ -75,6 +75,16 @@
     };
   }
 
+  // Gemini exposes no model per answer; the mode picker's label ("currently Auto") is the
+  // best record of what was selected.
+  function modeInfo() {
+    const b = Array.from(document.querySelectorAll("button,[role=button]")).find(x => /mode picker|modus/i.test(x.getAttribute("aria-label") || ""));
+    if (!b) return null;
+    const label = b.getAttribute("aria-label") || "";
+    const cur = label.match(/currently\s+(.+)$/i)?.[1] || label.match(/aktuell\s+(.+)$/i)?.[1] || (b.innerText || "").trim().split("\n").pop();
+    return { mode: cur || null };
+  }
+
   async function ask(question, { maxWaitMs = 300000 } = {}) {
     B.log("gemini: locating composer…");
     const composer = await B.waitForSelector(SEL.composer, { timeoutMs: maxWaitMs });
@@ -124,7 +134,7 @@
       if (text.length >= 1 && !isBusy && stableFor >= 2500) {
         const ms = Date.now() - tStart;
         B.log(`gemini: aria-busy=false after ${ms}ms, ${text.length} chars`);
-        return { answer: text, durationMs: ms };
+        return { answer: text, durationMs: ms, capture: "dom", model: modeInfo() };
       }
 
       // Primary done-signal: TEXT STABILITY, independent of aria-busy. Measured live, Gemini keeps
@@ -136,14 +146,14 @@
       if (text.length >= 1 && stableFor >= 6000) {
         const ms = Date.now() - tStart;
         B.log(`gemini: text stable ${stableFor}ms (aria-busy=${isBusy}) after ${ms}ms, ${text.length} chars`);
-        return { answer: text, durationMs: ms };
+        return { answer: text, durationMs: ms, capture: "dom", model: modeInfo() };
       }
     }
 
     if (lastText.length < 1) throw new Error(`gemini: timeout, response empty`);
     const ms = Date.now() - tStart;
     B.log(`gemini: timeout after ${ms}ms, ${lastText.length} chars`);
-    return { answer: lastText, durationMs: ms };
+    return { answer: lastText, durationMs: ms, capture: "dom timeout", model: modeInfo() };
   }
 
   window.__BENCH__.adapter = { name: "gemini", ask };

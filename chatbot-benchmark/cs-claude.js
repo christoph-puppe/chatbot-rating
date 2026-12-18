@@ -252,7 +252,9 @@
         if (t !== text) { text = t; lastChange = Date.now(); }
         const stableFor = Date.now() - lastChange;
         const stopped = !!(last && last.stop_reason);
-        const model = { model: last?.model || data.model || null, settings: data.settings ? JSON.stringify(data.settings).slice(0, 200) : null };
+        const st = data.settings || {};
+        const model = { model: data.model || null, thinkingMode: st.thinking_mode ?? data.effective_thinking_mode ?? null, effort: st.effort_level ?? null,
+          webSearch: st.enabled_web_search ?? null, memory: st.chat_memory_mode ?? null };
         if (text && stopped && stableFor >= 1500) return { text, how: `api stop_reason=${last.stop_reason}`, model };
         if (text && stableFor >= 8000 && !document.querySelector(SEL.stopBtn)) return { text, how: "api stable" };
         break;

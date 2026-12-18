@@ -94,6 +94,24 @@
     return false;
   }
 
+  // Which model answered: the conversation JSON's last assistant message carries model_slug
+  // ("auto" picks one per answer). Best effort, never fails the ask.
+  async function modelInfo() {
+    try {
+      const id = location.pathname.match(/\/c\/([0-9a-f-]{36})/)?.[1];
+      if (!id) return null;
+      const tok = (await (await fetch("/api/auth/session", { credentials: "include" })).json())?.accessToken;
+      if (!tok) return null;
+      const r = await fetch(`/backend-api/conversation/${id}`, { credentials: "include", headers: { Authorization: "Bearer " + tok }, signal: AbortSignal.timeout(15000) });
+      if (!r.ok) return { error: "conversation " + r.status };
+      const d = await r.json();
+      const msgs = Object.values(d.mapping || {}).map(n => n.message).filter(m => m && m.author?.role === "assistant");
+      const md = msgs.sort((a, b) => (a.create_time || 0) - (b.create_time || 0)).pop()?.metadata || {};
+      const extra = Object.fromEntries(Object.entries(md).filter(([k, v]) => /reason|think|effort/i.test(k) && typeof v !== "object"));
+      return { model: md.resolved_model_slug || md.model_slug || null, selected: d.default_model_slug || md.default_model_slug || null, ...extra };
+    } catch (e) { return { error: String(e?.message || e).slice(0, 100) }; }
+  }
+
   async function ask(question, { maxWaitMs = 300000 } = {}) {
     B.log("chatgpt: locating composer…");
     const composer = await B.waitForSelector(SEL.composer, { timeoutMs: maxWaitMs });
@@ -149,7 +167,7 @@
 
     const ms = Date.now() - tStart;
     B.log(`chatgpt: done after ${ms}ms, ${text.length} chars`);
-    return { answer: text, durationMs: ms, capture: how };
+    return { answer: text, durationMs: ms, capture: how, model: await modelInfo() };
   }
 
   window.__BENCH__.adapter = { name: "chatgpt", ask };
