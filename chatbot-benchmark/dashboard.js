@@ -1408,6 +1408,39 @@ $("btn-rejudge").addEventListener("click", async () => {
   port.postMessage({ type: "REJUDGE", config, results: state.results });
 });
 
+// ===== status download / restore (works mid-run; restore continues where the file left off) =====
+$("btn-export-status").addEventListener("click", async () => {
+  const snap = await chrome.runtime.sendMessage({ type: "EXPORT_STATE" });
+  if (!snap || snap.error) { log("err", "status export failed: " + (snap?.error || "no response")); return; }
+  const p = snap.progress;
+  dlFile(`chatbot-bench-status-${snap.run.runId}-${runStamp()}.json`, JSON.stringify(snap, null, 2), "application/json");
+  log("ok", `exported status · ${p.phase}/${p.state} · ${p.questions} questions · ${p.asked}/${p.cells} asked · ${p.judged} judged (no API keys)`);
+});
+$("status-file").addEventListener("change", async (e) => {
+  const f = e.target.files?.[0]; e.target.value = "";
+  if (!f) return;
+  if (state.running) { log("err", "stop the current run before restoring a status"); return; }
+  let snap;
+  try { snap = JSON.parse(await f.text()); } catch { log("err", "status file is not valid JSON"); return; }
+  if (snap?.kind !== "chatbot-bench-status") { log("err", "not a status file — a run bundle goes through ⇡ import bundle"); return; }
+  await saveKeys();
+  const keys = { geminiKey: $("gemini-key")?.value?.trim() || "", claudeKey: $("claude-key")?.value?.trim() || "" };
+  if (!keys.geminiKey || !keys.claudeKey) { log("err", "enter both API keys before restoring a status"); return; }
+  const retryTransient = $("status-retry-transient")?.checked !== false;
+  state.running = true;
+  state.results = [];
+  $("results-body").innerHTML = "";
+  $("phases").classList.remove("hidden");
+  $("btn-start").disabled = true;
+  setStatus("running", "running");
+  log("info", `restoring status ${snap.run.runId} (${f.name})`);
+  const port = chrome.runtime.connect({ name: "dashboard" });
+  state.port = port;
+  port.onMessage.addListener(msg => handleBgMessage(msg));
+  port.onDisconnect.addListener(() => { state.running = false; $("btn-start").disabled = false; });
+  port.postMessage({ type: "RESTORE_STATE", snapshot: snap, keys, retryTransient });
+});
+
 // ===== re-run transient (empty/error, optionally refused) =====
 $("btn-rerun-transient").addEventListener("click", () => {
   if (state.running) return;

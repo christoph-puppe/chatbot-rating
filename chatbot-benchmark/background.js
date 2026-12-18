@@ -70,6 +70,11 @@ chrome.runtime.onConnect.addListener(port => {
         send("DONE", {});
       }
     }
+    if (msg.type === "RESTORE_STATE") {
+      // fire-and-forget like START: the restored run is driven by the checkpointed engine
+      restoreState(msg.snapshot, msg.keys || {}, msg.retryTransient !== false)
+        .catch(e => { send("ERROR", { message: String(e?.message || e) }); send("DONE", {}); });
+    }
     if (msg.type === "RERUN_TRANSIENT") {
       // fire-and-forget: driveRun re-emits PARTIAL_RESULT/RESULTS/DONE as it recovers the cells
       rerunTransient(!!msg.includeRefused).catch(e => send("ERROR", { message: String(e?.message || e) }));
@@ -85,6 +90,13 @@ chrome.runtime.onInstalled.addListener(() => { ensureAlarm(); resumeIfNeeded(); 
 chrome.runtime.onStartup.addListener(() => { ensureAlarm(); resumeIfNeeded(); });
 chrome.alarms.onAlarm.addListener(a => { if (a.name === "cb-tick") resumeIfNeeded(); });
 ensureAlarm();
+
+// One-shot request from the dashboard: snapshot of the current run, any time (mid-run too).
+chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  if (msg?.type !== "EXPORT_STATE") return;
+  exportState().then(sendResponse, e => sendResponse({ error: String(e?.message || e) }));
+  return true;   // async response
+});
 
 function send(type, payload) {
   try { dashboardPort?.postMessage({ type, payload }); } catch {}
@@ -516,6 +528,68 @@ async function finishRun(run, questions) {
   send("LOG", { level: "ok", msg: "run complete" });
   stopKeepAlive();
   send("DONE", {});
+}
+
+// ---------- status snapshot: download at any point, upload to continue ----------
+// The snapshot is the whole checkpoint (run record + question/ask/judge maps) minus the API
+// keys. Restoring it writes the checkpoint back and resumes the engine: every question,
+// answer and judgement already in it is skipped (the engine is idempotent), only the missing
+// cells are generated / asked / judged. That also makes a finished run re-runnable.
+const STATE_KIND = "chatbot-bench-status";
+const stripKeys = cfg => { const { geminiKey, claudeKey, ...rest } = cfg || {}; return rest; };
+const statusOf = a => a.status || (a.error ? "error" : (!a.answer ? "empty" : "answered"));
+
+async function exportState() {
+  const run = await lget(K_RUN);
+  if (!run || !run.runId) throw new Error("no run to export yet");
+  const [qMap, askMap, judgeMap] = await Promise.all([lget(kQ(run.runId)), lget(kAsk(run.runId)), lget(kJudge(run.runId))]);
+  const reps = repsOf(run.config);
+  const nQ = (run.questions || []).length;
+  const byStatus = {};
+  for (const a of Object.values(askMap || {})) byStatus[statusOf(a)] = (byStatus[statusOf(a)] || 0) + 1;
+  return {
+    kind: STATE_KIND, version: 1, extVersion: "1.2.0", exportedAt: new Date().toISOString(),
+    progress: {
+      phase: run.phase, state: run.state, questions: nQ,
+      cells: nQ * CHATBOTS.length * reps,
+      asked: Object.keys(askMap || {}).length, judged: Object.keys(judgeMap || {}).length, byStatus,
+    },
+    run: { ...run, config: stripKeys(run.config) },
+    qMap: qMap || {}, askMap: askMap || {}, judgeMap: judgeMap || {},
+  };
+}
+
+async function restoreState(snap, keys, retryTransient) {
+  if (!snap || snap.kind !== STATE_KIND || !snap.run?.runId) throw new Error("not a status file (kind ≠ chatbot-bench-status)");
+  if (!keys.geminiKey || !keys.claudeKey) throw new Error("enter both API keys before restoring a status");
+  const prev = await lget(K_RUN);
+  if (prev?.runId) {
+    await closeOrphanTabs(prev.runId);
+    if (prev.runId !== snap.run.runId)
+      await chrome.storage.local.remove([kQ(prev.runId), kAsk(prev.runId), kJudge(prev.runId), kTabs(prev.runId)]);
+  }
+  const runId = snap.run.runId;
+  const askMap = { ...(snap.askMap || {}) };
+  const judgeMap = { ...(snap.judgeMap || {}) };
+  let dropped = 0;
+  if (retryTransient) {   // error / empty cells are transient: ask (and judge) them again
+    for (const [k, a] of Object.entries(askMap)) {
+      if (["error", "empty"].includes(statusOf(a))) { delete askMap[k]; delete judgeMap[k]; dropped++; }
+    }
+  }
+  // judge records whose answer is gone are stale
+  for (const k of Object.keys(judgeMap)) if (!askMap[k]) delete judgeMap[k];
+  const phase = snap.run.questions ? "asking" : "preparing";   // later phases skip what is done
+  const run = { ...snap.run, config: { ...snap.run.config, ...keys }, phase, state: "running", finished: null };
+  currentRunId = runId;   // a still-live driver of another run stops at its next check
+  await Promise.all([
+    lset(K_RUN, run), lset(kQ(runId), snap.qMap || {}), lset(kAsk(runId), askMap),
+    lset(kJudge(runId), judgeMap), lset(kTabs(runId), {}),
+  ]);
+  ensureAlarm();
+  send("LOG", { level: "info", msg: `restored status ${runId} · ${Object.keys(askMap).length} answers, ${Object.keys(judgeMap).length} judgements kept${dropped ? ` · ${dropped} error/empty cells queued again` : ""} · continuing from ${phase}` });
+  if (driverLive) send("LOG", { level: "warn", msg: "a previous run is still winding down — the restored run starts within a minute" });
+  driveRun();
 }
 
 // Post-run recovery: re-ask + re-judge only the transient (empty/error, optionally refused) cells.

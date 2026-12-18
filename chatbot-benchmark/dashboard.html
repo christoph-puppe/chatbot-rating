@@ -1118,6 +1118,9 @@
         <button id="btn-export-questions" class="btn ghost hidden">⇣ questions.txt</button>
         <button id="btn-export-bundle" class="btn ghost hidden">⇣ run bundle</button>
         <label id="btn-import-bundle" class="btn ghost">⇡ import bundle<input type="file" id="bundle-file" accept=".json" hidden></label>
+        <button id="btn-export-status" class="btn ghost" title="Download the run's full state at any point (no API keys)">⇣ status</button>
+        <label id="btn-restore-status" class="btn ghost" title="Load a status file and continue it: done cells are kept, missing ones run">⇡ restore status<input type="file" id="status-file" accept=".json" hidden></label>
+        <label style="font-size:11px;color:var(--text-quiet);display:inline-flex;align-items:center;gap:5px" title="On restore, ask error/empty cells again"><input type="checkbox" id="status-retry-transient" checked> retry errors</label>
         <button id="btn-blind-judge" class="btn ghost hidden">▶ blind judge</button>
         <button id="btn-rejudge" class="btn ghost hidden">⟳ re-judge</button>
         <button id="btn-rerun-transient" class="btn ghost hidden">⟳ re-run transient</button>
