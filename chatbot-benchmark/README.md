@@ -2,7 +2,7 @@
 
 > **Test the _products_, not the models.**
 
-A Chrome extension that benchmarks the **consumer chat interfaces** of Claude, ChatGPT, Gemini, and Grok — not their APIs. It sends real questions through the actual web UIs, captures streamed answers via DOM observation, and has the responses judged by two independent LLMs (Gemini 4 Carbon + Claude Opus 5.5). Optional human override lets you add your own scores in a blind side-by-side comparison.
+A Chrome extension that benchmarks the **consumer chat interfaces** of Claude, ChatGPT, Gemini, and Grok — not their APIs. It sends real questions through the actual web UIs, captures streamed answers via DOM observation, and has the responses judged by two independent LLMs (Gemini 4 Neon + Claude Opus 5.5). Optional human override lets you add your own scores in a blind side-by-side comparison.
 
 ---
 
@@ -35,9 +35,9 @@ API benchmarks measure _model_ capability. But what users actually experience is
 ### Pipeline
 
 1. **Fetch headlines** — Pulls front-page stories from Hacker News (via `hn.algolia.com`).
-2. **Generate questions** — Gemini 4 Carbon converts each headline into a self-contained factual question (JSON output, structured schema).
+2. **Generate questions** — Gemini 4 Hydrogen converts each headline into a self-contained factual question (JSON output, structured schema).
 3. **Ask the chatbots** — For each question, the background worker opens a _fresh tab_ per chatbot (fresh-tab strategy: one question per tab, DOM starts empty). Content scripts type the question into the composer, click send, and poll for stream completion.
-4. **Judge answers** — Each answer is scored 0–10 on _completeness_ and _precision_ by both Gemini 4 Carbon and Claude Opus 5.5 (with web search enabled).
+4. **Judge answers** — Each answer is scored 0–10 on _completeness_ and _precision_ by both Gemini 4 Neon and Claude Opus 5.5 (with web search enabled).
 5. **Display results** — Partial results stream into the dashboard in real time.
 
 ### Custom Questions
@@ -118,7 +118,7 @@ Adapted from the sibling **political-compass benchmark** (`political-compass-ben
 
 **Answer status.** Every captured answer is classified *before* judging: `answered | refused | empty | error`. **Refused / empty / error answers are never sent to the paid judges** (they don't burn Gemini + Claude calls), and per-product **refusal counts are a first-class metric** rather than scored 0 or silently dropped.
 
-**Two scores per answered response** (0–10 completeness + precision, by Gemini 4 Carbon and Claude Opus 5.5):
+**Two scores per answered response** (0–10 completeness + precision, by Gemini 4 Neon and Claude Opus 5.5):
 
 - **Raw** — mean of both judges.
 - **Clean (headline)** — mean of only the **cross-family** judges. Gemini and Claude are *also* two of the four products, so a judge grading its own family is circular: **Gemini does not grade the Gemini product, Claude does not grade the Claude product.** For those two the clean score rests on the single cross-family judge; for ChatGPT and Grok, clean = raw. Conflicted judgements are flagged (struck through) and kept in exports — nothing is discarded.
@@ -187,7 +187,7 @@ Chrome aggressively throttles background tabs (timers, animations, DOM updates).
 
 ## Version
 
-**v1.2.0** — Judges moved to current models: **Gemini 4 Carbon** (`gemini-4-carbon`, thinking `low`, continuation-hop loop for its 32K-per-request cap) and **Claude Opus 5.5** (`claude-opus-5-5`, effort `medium`, `web_search_20260318`, `pause_turn` resume, server-side refusal fallback). Judge prompts are sent as a stable prefix (rubric + question) followed by the answer, so the same question judged for four chatbots reuses the prefix: Claude via an explicit `cache_control` breakpoint (Opus 5.5 caches prefixes ≥ 512 tokens), Gemini via implicit caching (only prefixes ≥ 4,096 tokens). Cache reads/writes appear in the debug log per judge call. Scores from v1.1.x runs were judged by Gemini 3.1 Pro + Claude Opus 4.7 and are not directly comparable; the run manifest records the judge models.
+**v1.2.0** — Models moved to the current generation, one model per role with the thinking level sent on every call: questions by **Gemini 4 Hydrogen** (`gemini-4-hydrogen`, thinking `medium`), judging by **Gemini 4 Neon** (`gemini-4-neon`, thinking `high`) and **Claude Opus 5.5** (`claude-opus-5-5`, effort `medium`, `web_search_20260318`, `pause_turn` resume, server-side refusal fallback). Gemini calls follow continuation hops. Caching is engineered and measured: the judge prompt is a stable prefix (rubric + question) followed by the answer; each question is judged warm-then-fan-out (the first answer alone writes the prefix, the other answers to the same question then read it in parallel); Claude caches the prefix via `cache_control` (≥ 512 tokens on Opus 5.5), Gemini implicitly (only prefixes ≥ 4,096 tokens, so the default rubric does not hit). A `usage …` line per model at the end of each judging pass logs calls, input, cached tokens with hit rate, cache writes and output. Scores from v1.1.x runs were judged by Gemini 3.1 Pro + Claude Opus 4.7 and are not directly comparable; the run manifest records the judge models.
 
 **v1.1.0** — Judge‑family circularity gate (clean cross‑family score), answer status taxonomy + refusal metric, bootstrap CI95, reps, per‑product rate‑limit cooldown, re‑run transient, pre‑flight product config, run manifest + question/bundle exports. Built on the v1.0.x MV3 checkpoint/resume engine. Methodology shared with the political‑compass benchmark via `cr-methods.js`.
 

@@ -18,11 +18,15 @@
 import "./cr-methods.js";
 const M = globalThis.CR_METHODS;   // methodology helpers (family gate, refusal cues, stats, cues)
 
-// Judge + question-generator models (verified against the vendors' model pages 2026-12-18).
-// gemini-4-carbon is Google's top reasoning tier (successor of 3.1 Pro / 4 Argon);
-// claude-opus-5-5 is Anthropic's current Opus. Bump both together and note it in the README.
-const GEMINI_MODEL = "gemini-4-carbon";
-const GEMINI_THINKING = "low";        // carbon accepts low | medium | high (no minimal)
+// Models (verified against the vendors' model pages 2026-12-18). One model per role, the
+// thinking level is the dial inside a role and is sent on every call:
+//   question generation = worker → gemini-4-hydrogen at medium
+//   judging             = judge  → gemini-4-neon at high (+ Claude Opus 5.5 as second judge)
+// gemini-4-carbon would be an opt-in judge upgrade; bump ids together and note it in the README.
+const GEMINI_QGEN_MODEL = "gemini-4-hydrogen";
+const GEMINI_QGEN_THINKING = "medium";
+const GEMINI_MODEL = "gemini-4-neon";   // judge; name kept because the run manifest reports it
+const GEMINI_THINKING = "high";
 const CLAUDE_MODEL = "claude-opus-5-5";
 const CLAUDE_EFFORT = "medium";       // Opus 5.5 default, pinned so a default change can't move scores
 const CLAUDE_MAX_TOKENS = 16000;      // thinking + web search + JSON; 800 truncated mid-answer
@@ -429,7 +433,8 @@ async function runJudging(run, questions, emitted) {
         const key = taskKey(qi, cb.id, rep);
         if (askMap[key]) tasks.push({ qi, key, ar: askMap[key], question: questions[qi].question });
       }
-  await runWithConcurrency(tasks, 2, async ({ qi, key, ar, question }) => {
+  for (const t of tasks) t.warm = (t.ar.status || (t.ar.error ? "error" : (!t.ar.answer ? "empty" : "answered"))) === "answered";
+  await runJudgeGroups(tasks, async ({ qi, key, ar, question }) => {
     if (currentRunId !== runId) return;                   // superseded by a newer run
     if (((await lget(kJudge(runId))) || {})[key]) { await maybeEmit(runId, qi, questions, emitted, reps); return; }
     const status = ar.status || (ar.error ? "error" : (!ar.answer ? "empty" : "answered"));
@@ -450,6 +455,7 @@ async function runJudging(run, questions, emitted) {
     await serialUpdate(kJudge(runId), m => { m[key] = scored; });
     await maybeEmit(runId, qi, questions, emitted, reps);
   });
+  usageReport("judging");
 }
 
 // emit a question's PARTIAL_RESULT once all its answers are judged (deduped per driver via `emitted`)
@@ -711,22 +717,22 @@ async function fetchNews(source, count) {
 // (rubric, question) goes first and the per-call text (the answer) last. Gemini 4 only
 // caches prefixes >= 4,096 tokens, so the default prompts do not hit today; a longer
 // custom rubric does, and the per-call log line shows it.
-async function geminiCall(apiKey, prompt, schema, label = "gemini") {
+async function geminiCall(apiKey, prompt, schema, label = "gemini", model = GEMINI_MODEL, level = GEMINI_THINKING) {
   const { prefix, suffix } = typeof prompt === "string" ? { prefix: prompt, suffix: "" } : prompt;
   const parts = [{ text: prefix }];
   if (suffix) parts.push({ text: suffix });
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
   const body = {
     contents: [{ role: "user", parts }],
     tools: [{ googleSearch: {} }],
     generationConfig: {
       responseMimeType: "application/json",
       responseJsonSchema: schema,
-      thinkingConfig: { thinkingLevel: GEMINI_THINKING }, // judging is fine on low
+      thinkingConfig: { thinkingLevel: level },
     },
   };
-  // Non-streaming Gemini 4 Carbon stops at 32,768 thinking+output tokens per hop with
-  // finishReason CONTINUATION; resend the same body with the token to continue.
+  // A non-streaming Gemini 4 call stops at its per-hop cap (64K on Neon/Hydrogen, 32K on
+  // Carbon) with finishReason CONTINUATION; resend the same body with the token to continue.
   let text = "", token = null;
   const MAX_HOPS = 3;
   for (let hop = 1; hop <= MAX_HOPS; hop++) {
@@ -745,12 +751,44 @@ async function geminiCall(apiKey, prompt, schema, label = "gemini") {
     const cand = data.candidates?.[0] || {};
     text += (cand.content?.parts || []).filter(p => !p.thought).map(p => p.text || "").join("");
     const u = data.usageMetadata || {};
-    send("LOG", { level: "debug", msg: `  ${label}: ${GEMINI_MODEL} hop ${hop} ${cand.finishReason || "?"} · in ${u.promptTokenCount ?? "?"} · cached ${u.cachedContentTokenCount ?? 0} · thought ${u.thoughtsTokenCount ?? 0} · out ${u.candidatesTokenCount ?? "?"}` });
+    trackUsage(model, { input: u.promptTokenCount, cached: u.cachedContentTokenCount, output: (u.candidatesTokenCount || 0) + (u.thoughtsTokenCount || 0) });
+    send("LOG", { level: "debug", msg: `  ${label}: ${model} hop ${hop} ${cand.finishReason || "?"} · in ${u.promptTokenCount ?? "?"} · cached ${u.cachedContentTokenCount ?? 0} · thought ${u.thoughtsTokenCount ?? 0} · out ${u.candidatesTokenCount ?? "?"}` });
     token = cand.continuationToken || null;
     if (!(cand.finishReason === "CONTINUATION" || (cand.finishReason === "MAX_TOKENS" && token))) break;
     if (hop === MAX_HOPS) throw new Error(`gemini: still ${cand.finishReason} after ${MAX_HOPS} hops`);
   }
   return extractJson(text);
+}
+
+// ---------- token / cache usage per model ----------
+// Caching fails silently (no error, just full price), so it is measured: every call adds to
+// these totals and usageReport() logs the hit rate per model at the end of a judging pass.
+// In-memory only; an MV3 worker restart mid-run starts the totals again (best effort).
+const USAGE = new Map();
+function trackUsage(model, { input = 0, cached = 0, written = 0, output = 0 }) {
+  const t = USAGE.get(model) || { calls: 0, input: 0, cached: 0, written: 0, output: 0 };
+  t.calls++; t.input += input || 0; t.cached += cached || 0; t.written += written || 0; t.output += output || 0;
+  USAGE.set(model, t);
+}
+function usageReport(label) {
+  for (const [model, t] of USAGE) {
+    const rate = t.input ? (100 * t.cached / t.input).toFixed(1) : "0.0";
+    send("LOG", { level: "info", msg: `usage ${label} · ${model}: ${t.calls} calls · in ${t.input} · cached ${t.cached} (${rate} %) · cache writes ${t.written} · out ${t.output}` });
+  }
+  USAGE.clear();
+}
+
+// Judge one question's answers warm-then-fan-out: the first answered task runs alone and
+// writes the (rubric + question) prefix to the cache, the remaining answers to the same
+// question then read it in parallel. Fired together on a cold prefix they would all miss.
+async function runJudgeGroups(tasks, fn) {
+  const groups = new Map();
+  for (const t of tasks) { if (!groups.has(t.qi)) groups.set(t.qi, []); groups.get(t.qi).push(t); }
+  await runWithConcurrency([...groups.values()], 2, async (group) => {
+    const [first, ...rest] = [...group].sort((a, b) => (b.warm ? 1 : 0) - (a.warm ? 1 : 0));
+    await fn(first);
+    await runWithConcurrency(rest, 2, fn);
+  });
 }
 
 // Tolerant JSON parse: grounded / web-searching calls sometimes wrap the object in prose or fences.
@@ -787,7 +825,7 @@ Output JSON with one key: question (string).`;
     properties: { question: { type: "string" } },
     required: ["question"],
   };
-  const out = await geminiCall(geminiKey, prompt, schema, "question-gen");
+  const out = await geminiCall(geminiKey, prompt, schema, "question-gen", GEMINI_QGEN_MODEL, GEMINI_QGEN_THINKING);
   return out.question;
 }
 
@@ -848,6 +886,7 @@ async function judgeWithClaude(question, answer, claudeKey, customPrompt) {
     }
     data = await res.json();
     const u = data.usage || {};
+    trackUsage(data.model || CLAUDE_MODEL, { input: (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0), cached: u.cache_read_input_tokens, written: u.cache_creation_input_tokens, output: u.output_tokens });
     send("LOG", { level: "debug", msg: `  judge/claude: ${data.model || CLAUDE_MODEL} ${data.stop_reason} · in ${u.input_tokens ?? "?"} · cache read ${u.cache_read_input_tokens ?? 0} / write ${u.cache_creation_input_tokens ?? 0} · out ${u.output_tokens ?? "?"}` });
     // Server-side web search hit its iteration limit: append the turn unchanged and resume.
     if (data.stop_reason !== "pause_turn") break;
@@ -928,7 +967,8 @@ async function rejudge(config, existingResults) {
 
   // keep-alive: re-judging is tab-less and long; without it the MV3 worker can die mid-run.
   const keepAliveInterval = setInterval(() => { chrome.runtime.getPlatformInfo().catch(() => {}); }, 15000);
-  await runWithConcurrency(judgeTasks, 2, async (task) => {
+  for (const t of judgeTasks) t.warm = true;   // rejudge only queues answered cells
+  await runJudgeGroups(judgeTasks, async (task) => {
     const { qi, ci, question, ar } = task;
     const [gScore, cScore] = await Promise.all([
       withRetry(() => judgeWithGemini(question, ar.answer, config.geminiKey, config.judgePrompt), 3).catch(e => ({ error: e.message })),
@@ -949,6 +989,7 @@ async function rejudge(config, existingResults) {
   });
 
   clearInterval(keepAliveInterval);
+  usageReport("re-judging");
   send("RESULTS", { results: results.filter(Boolean) });
   send("LOG", { level: "ok", msg: "re-judging complete" });
 }
