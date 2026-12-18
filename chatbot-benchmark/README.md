@@ -189,6 +189,8 @@ Chrome aggressively throttles background tabs (timers, animations, DOM updates).
 
 ## Version
 
+**v1.2.10** — The question file is read when chosen, so a bundle exported without a run already carries the set.
+
 **v1.2.9** — Bundles carry the whole question set and are cumulative (earlier results + this run's). Day 2 onwards: import yesterday's bundle, start, export — no question file needed.
 
 **v1.2.8** — Long question files over several days: "Question count" (up to 100) limits a run from a question file, and questions that already have answers in imported bundles are skipped. Import bundles accepts several files at once and merges them. Bundles now carry each question's reference answer and name.

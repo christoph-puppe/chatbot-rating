@@ -1309,6 +1309,18 @@ function parseQuestionFile(text) {
   return t.split(/\r?\n/).map(line => line.trim()).filter(line => line.length > 0);
 }
 
+// Read the question file as soon as it is chosen, so a bundle exported before any run
+// already carries the set.
+$("question-file")?.addEventListener("change", async (e) => {
+  const f = e.target.files?.[0]; if (!f) return;
+  try {
+    state.questionSet = parseQuestionFile(await f.text());
+    const withRef = state.questionSet.filter(q => q.reference).length;
+    log("ok", `question set loaded: ${state.questionSet.length} questions${withRef ? `, ${withRef} with reference answers` : ""} · goes into the next bundle export`);
+    $("btn-export-bundle")?.classList.remove("hidden");
+  } catch (err) { log("err", `question file unreadable: ${err.message}`); }
+});
+
 // ===== run / messaging =====
 $("btn-start").addEventListener("click", async () => {
   if (state.running) return;
