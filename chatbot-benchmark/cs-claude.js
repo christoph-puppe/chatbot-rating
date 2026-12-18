@@ -23,6 +23,16 @@
     ],
     streamingWrapper: 'div[data-is-streaming]',
     markdown: '.standard-markdown, .progressive-markdown',
+    // Response containers seen in different claude.ai versions, most specific first.
+    response: [
+      '[data-testid="assistant-message"]',
+      '.font-claude-response',
+      '.font-claude-message',
+      '[data-is-streaming]',
+    ],
+    feed: '[role="feed"]',
+    userMsg: '[data-testid="user-message"]',
+    stopBtn: 'button[aria-label*="Stop" i], button[aria-label*="Anhalten" i], button[aria-label*="Abbrechen" i]',
     // Der von dir identifizierte, isolierte Container (escaped für querySelector)
     targetContainer: '.row-start-2 .row-start-1.relative.z-\\[2\\]'
   };
@@ -108,6 +118,69 @@
     return { text: "", streamingDone: false };
   }
 
+  // ---- Fallback for the 2026-12 UI, where div[data-is-streaming] no longer appears ----
+
+  /** Short description of an element for the console, so a failed run shows the real DOM. */
+  function describe(el) {
+    if (!el) return "(none)";
+    const attrs = Array.from(el.attributes || [])
+      .filter(a => a.name !== "style")
+      .map(a => `${a.name}="${String(a.value).slice(0, 60)}"`).join(" ");
+    return `<${el.tagName.toLowerCase()} ${attrs}>`;
+  }
+
+  /** The newest element that looks like an assistant response, or null. */
+  function findResponseEl(question) {
+    for (const sel of SEL.response) {
+      const all = document.querySelectorAll(sel);
+      if (all.length) return { el: all[all.length - 1], via: sel };
+    }
+    // Feed: the last message block that does not contain the question.
+    const feed = document.querySelector(SEL.feed);
+    if (feed) {
+      const probe = (question || "").slice(0, 60).trim();
+      const kids = Array.from(feed.children).filter(k => (k.innerText || "").trim());
+      for (let i = kids.length - 1; i >= 0; i--) {
+        const k = kids[i];
+        if (k.matches(SEL.userMsg) || k.querySelector(SEL.userMsg)) break;
+        if (probe && (k.innerText || "").includes(probe)) break;
+        const md = k.querySelectorAll('[class*="markdown"]');
+        return { el: md.length ? md[md.length - 1] : k, via: "feed" };
+      }
+    }
+    return null;
+  }
+
+  async function captureFallback(question, tStart, maxWaitMs) {
+    B.log("claude: no streaming wrapper — using the feed fallback");
+    let text = "", lastChange = Date.now(), sawStop = false, logged = false, via = "";
+    while (Date.now() - tStart < maxWaitMs) {
+      await B.sleep(400);
+      const stop = !!document.querySelector(SEL.stopBtn);
+      if (stop) sawStop = true;
+      const hit = findResponseEl(question);
+      const t = hit ? extractText(hit.el) : "";
+      if (hit && !logged && t) {
+        logged = true;
+        via = `${hit.via} ${describe(hit.el).slice(0, 120)}`;
+        B.log(`claude: response via ${hit.via}: ${describe(hit.el)} parent ${describe(hit.el.parentElement)}`);
+      }
+      if (t !== text) { text = t; lastChange = Date.now(); }
+      const stableFor = Date.now() - lastChange;
+      if (text.length >= 1 && !stop && sawStop && stableFor >= 1500) return { text, how: "stop-gone", via };
+      if (text.length >= 1 && !stop && stableFor >= 8000) return { text, how: "stable", via };
+      if (text.length >= 1 && stableFor >= 60000) return { text, how: "stable-fallback", via };
+    }
+    if (!text) {
+      const feed = document.querySelector(SEL.feed);
+      const diag = `feed=${describe(feed)} children=${feed ? feed.children.length : 0} last=${describe(feed?.lastElementChild)}`;
+      B.log(`claude: nothing captured. ${diag}`);
+      // The diagnostics go into the error so they reach the dashboard log.
+      throw new Error(`claude: timeout, response empty (${diag.slice(0, 300)})`);
+    }
+    return { text, how: "timeout", via };
+  }
+
   async function ask(question, { maxWaitMs = 300000 } = {}) {
     B.log("claude: locating composer…");
     const composer = await B.waitForSelector(SEL.composer, { timeoutMs: maxWaitMs });
@@ -134,8 +207,13 @@
     }
 
     B.log("claude: waiting for streaming wrapper…");
-    const appeared = await B.waitForSelector([SEL.streamingWrapper], { timeoutMs: Math.max(0, maxWaitMs - (Date.now() - tStart)) });
-    if (!appeared) throw new Error("claude: no streaming wrapper appeared");
+    const appeared = await B.waitForSelector([SEL.streamingWrapper], { timeoutMs: Math.min(5000, Math.max(0, maxWaitMs - (Date.now() - tStart))) });
+    if (!appeared) {
+      const { text, how, via } = await captureFallback(question, tStart, maxWaitMs);
+      const ms = Date.now() - tStart;
+      B.log(`claude: ${how} after ${ms}ms, ${text.length} chars`);
+      return { answer: text, durationMs: ms, capture: `fallback ${how} via ${via}` };
+    }
 
     B.log("claude: watching for completion…");
     let lastText = "";

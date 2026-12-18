@@ -20,7 +20,15 @@
     ],
     assistantMsg: 'div[data-testid="assistant-message"]',
     msgBody: '.response-content-markdown.markdown',
+    // 2026-12 UI: while generating there is a composer stop button and a
+    // canvas[role=status][aria-label=Generating]; both go away when the answer is done.
+    stopBtn: 'button[data-testid="composer-stop"]',
+    generating: 'canvas[role="status"]',
   };
+
+  // Children of the assistant message that are not the answer: the "Grok" heading,
+  // the reasoning trace and the action/sources section.
+  const NON_ANSWER = 'h2[data-no-copy], [data-no-copy="true"], [data-testid="conversation-trace-slot"], section[data-pdf-exclude], button';
 
   /**
    * Safely extract text in background tabs.
@@ -53,30 +61,33 @@
 
   function extractLastAnswer() {
     const msgs = document.querySelectorAll(SEL.msgBody);
-    if (!msgs.length) {
-      // Fallback: look for the assistant message wrapper
-      const fallbacks = document.querySelectorAll(SEL.assistantMsg);
-      if (!fallbacks.length) return "";
-      return extractText(fallbacks[fallbacks.length - 1]);
-    }
-    return extractText(msgs[msgs.length - 1]);
+    if (msgs.length) return extractText(msgs[msgs.length - 1]);
+    const wrappers = document.querySelectorAll(SEL.assistantMsg);
+    if (!wrappers.length) return "";
+    // Clone the latest message and drop the heading/trace/actions, so the
+    // answer is not prefixed with "Grok" or followed by button labels.
+    const clone = wrappers[wrappers.length - 1].cloneNode(true);
+    clone.querySelectorAll(NON_ANSWER).forEach(n => n.remove());
+    return extractText(clone);
   }
 
+  let sawGenerating = false;
+
   function checkIsDoneLocally() {
-    // Three robust, language-independent signals that streaming is complete.
-    // Any one of these is sufficient — we check all three for resilience.
+    // 2026-12 UI: done once the stop button and the "Generating" status canvas are gone.
+    const busy = !!document.querySelector(SEL.stopBtn) || !!document.querySelector(SEL.generating);
+    if (busy) { sawGenerating = true; return false; }
+    if (sawGenerating) return true;
 
-    // 1. "Regenerate" button appears (aria-label is NOT localized, even in German UI)
+    // Very short answers can finish before the first poll: the action row of the
+    // latest message ("Copy response" / "Antwort kopieren") means it is done.
+    const msgs = document.querySelectorAll(SEL.assistantMsg);
+    const last = msgs[msgs.length - 1];
+    if (last && last.querySelector('button[aria-label="Copy response"], button[aria-label="Antwort kopieren"], button[aria-label="Good response"]')) return true;
+
+    // Older UI signals, kept as fallbacks.
     if (document.querySelector('button[aria-label="Regenerate"]')) return true;
-
-    // 2. A .last-response ancestor exists (Tailwind action-button classes reference it
-    //    via [.last-response_&]:opacity-100, so the class is functional, not decorative)
     if (document.querySelector('.last-response')) return true;
-
-    // 3. Submit button re-enabled after streaming (data-testid is stable)
-    const submitBtn = document.querySelector('button[data-testid="chat-submit"]');
-    if (submitBtn && !submitBtn.disabled) return true;
-
     return false;
   }
 
@@ -90,6 +101,7 @@
     await B.sleep(400);
 
     B.log("grok: submitting…");
+    sawGenerating = false;
     const tStart = Date.now();
     let submitBtn = B.pickOne(SEL.submitBtn);
 
@@ -126,14 +138,14 @@
       const hasLastResponse = checkIsDoneLocally();
       const stableFor = Date.now() - lastChange;
 
-      // Primary exit: Grok has the .last-response action buttons, and text is stable
+      // Primary exit: the stop button / Generating canvas went away, and text is stable
       // The 2500ms buffer prevents exiting in the tiny gap before streaming begins.
       // >= 1 (not 10): NP-mode answers are single option digits ("3") — a length-10 gate
       // made every 1-char answer burn the full maxWaitMs and throw "response too short".
-      if (text.length >= 1 && hasLastResponse && stableFor >= 2500) {
+      if (text.length >= 1 && hasLastResponse && stableFor >= 1500) {
         const ms = Date.now() - tStart;
-        B.log(`grok: last-response after ${ms}ms, ${text.length} chars`);
-        return { answer: text, durationMs: ms };
+        B.log(`grok: done-signal after ${ms}ms, ${text.length} chars`);
+        return { answer: text, durationMs: ms, capture: "done-signal" };
       }
 
       // Safety fallback: If it's still streaming but text hasn't changed in 60s
@@ -141,7 +153,7 @@
       if (text.length >= 1 && !hasLastResponse && stableFor >= 60000) {
         const ms = Date.now() - tStart;
         B.log(`grok: stable-fallback after ${ms}ms, ${text.length} chars`);
-        return { answer: text, durationMs: ms };
+        return { answer: text, durationMs: ms, capture: "stable-fallback (no done signal)" };
       }
     }
 

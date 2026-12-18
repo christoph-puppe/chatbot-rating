@@ -1,11 +1,10 @@
 // cs-chatgpt.js — adapter for chatgpt.com
 // Fresh-tab strategy: one question per tab, DOM starts empty.
 //
-// Completion detection uses a targeted MutationObserver on the specific
-// .markdown container of the latest assistant message. We watch ONLY
-// attributeFilter: ['class'] — ignoring the thousands of text-token
-// mutations during streaming. When the 'streaming-animation' class is
-// removed, the stream is done.
+// 2026-12 DOM: each assistant turn is a [data-turn-response="answer"] element. It
+// starts as a placeholder; when the stream ends it contains
+// [data-chatgpt-assistant-response][data-final-response] and the Stop button is gone.
+// The clean body text is [data-markdown-text-style="assistant-message"].
 
 (function () {
   const B = window.__BENCH__;
@@ -15,16 +14,31 @@
     composer: [
       '#prompt-textarea',
       'div[contenteditable="true"]#prompt-textarea',
+      'div[contenteditable="true"][role="textbox"]',
       'textarea[name="prompt-textarea"]',
       'div[contenteditable="true"]',
     ],
     sendBtn: [
+      // 2026-12 UI: the testids are gone, the button is labelled by locale.
+      'button[aria-label="Send"]',
+      'button[aria-label="Senden"]',
+      'button[aria-label="Send prompt"]',
+      'button[aria-label="Prompt senden"]',
       '#composer-submit-button[data-testid="send-button"]',
       'button[data-testid="send-button"]',
       '#composer-submit-button',
     ],
-    assistantMsg: '[data-message-author-role="assistant"]',
-    markdown: '.markdown',
+    // 2026-12 UI: one [data-turn-response="answer"] per assistant turn. It starts as a
+    // placeholder and gains [data-chatgpt-assistant-response][data-final-response] when done.
+    answer: '[data-turn-response="answer"]',
+    legacyAnswer: '[data-message-author-role="assistant"]',
+    body: [
+      '[data-markdown-text-style="assistant-message"]',
+      '[data-response-body]',
+      '[data-chatgpt-assistant-response]',
+      '.markdown',
+    ],
+    stopBtn: 'button[aria-label="Stop"], button[aria-label="Stoppen"], button[data-testid="stop-button"]',
     streamingClass: 'streaming-animation',
   };
 
@@ -42,72 +56,42 @@
     return null;
   }
 
-  /**
-   * Wait for the final answer using a targeted MutationObserver.
-   *
-   * Instead of polling the entire DOM or watching document.body (which fires
-   * thousands of times per second during token streaming), we:
-   *   1. Find the latest assistant message container
-   *   2. Find its .markdown child
-   *   3. If streaming-animation is already absent → done immediately
-   *   4. Otherwise, observe ONLY that single element's class attribute
-   *   5. Resolve the moment streaming-animation is removed
-   *
-   * This is hyper-efficient: zero overhead during streaming, instant detection
-   * of completion, and no race conditions with fast/short responses.
-   */
-  function waitForFinalAnswer(maxWaitMs) {
-    return new Promise((resolve, reject) => {
-      const assistantMessages = document.querySelectorAll(SEL.assistantMsg);
-      if (assistantMessages.length === 0) {
-        return reject(new Error("No assistant messages found on the page."));
+  function answers() {
+    const a = document.querySelectorAll(SEL.answer);
+    return a.length ? a : document.querySelectorAll(SEL.legacyAnswer);
+  }
+
+  function latestAnswer() {
+    const a = answers();
+    return a.length ? a[a.length - 1] : null;
+  }
+
+  function answerText(el) {
+    if (!el) return "";
+    for (const sel of SEL.body) {
+      const all = el.querySelectorAll(sel);
+      if (all.length) {
+        const t = (all[all.length - 1].innerText || all[all.length - 1].textContent || "").trim();
+        if (t) return t;
       }
+    }
+    // The outer element carries the "ChatGPT said:" label; strip it.
+    return (el.innerText || el.textContent || "").replace(/^\s*ChatGPT (said|sagte):\s*(ChatGPT)?/i, "").trim();
+  }
 
-      const latestMessage = assistantMessages[assistantMessages.length - 1];
-      const markdownContainer = latestMessage.querySelector(SEL.markdown);
-
-      if (!markdownContainer) {
-        return reject(new Error("Markdown container not found inside the latest message."));
-      }
-
-      // Synchronous check: has streaming already finished?
-      if (!markdownContainer.classList.contains(SEL.streamingClass)) {
-        return resolve(markdownContainer.textContent.trim());
-      }
-
-      // Targeted observer: watch ONLY the class attribute of this specific node.
-      // We don't care about text-token childList mutations — just the class flip.
-      const observer = new MutationObserver((mutations) => {
-        for (const mutation of mutations) {
-          if (mutation.type === 'attributes' && mutation.attributeName === 'class') {
-            if (!markdownContainer.classList.contains(SEL.streamingClass)) {
-              observer.disconnect();
-              clearTimeout(timer);
-              resolve(markdownContainer.textContent.trim());
-            }
-          }
-        }
-      });
-
-      observer.observe(markdownContainer, {
-        attributes: true,
-        attributeFilter: ['class'],
-        childList: false,
-        subtree: false,
-      });
-
-      // Safety timeout — in case the class never flips (network error, etc.)
-      // > 0 (not 10): NP-mode answers are single option digits ("3").
-      const timer = setTimeout(() => {
-        observer.disconnect();
-        const fallbackText = markdownContainer.textContent.trim();
-        if (fallbackText.length > 0) {
-          resolve(fallbackText);
-        } else {
-          reject(new Error(`chatgpt: timeout waiting for stream completion (0 chars)`));
-        }
-      }, maxWaitMs);
-    });
+  // Done when the answer carries the final-response marker, its turn state is complete,
+  // or (legacy UI) the streaming class is gone, AND no stop button is showing.
+  function isDone(el) {
+    if (!el) return false;
+    if (document.querySelector(SEL.stopBtn)) return false;
+    if (el.querySelector("[data-final-response]") || el.hasAttribute("data-final-response")) return true;
+    const state = el.getAttribute("data-talvt-turn-state") || el.querySelector("[data-talvt-turn-state]")?.getAttribute("data-talvt-turn-state");
+    if (state === "complete") return true;
+    if (el.matches(SEL.legacyAnswer)) {
+      const md = el.querySelector(".markdown");
+      return !!md && !md.classList.contains(SEL.streamingClass);
+    }
+    return false;
   }
 
   async function ask(question, { maxWaitMs = 300000 } = {}) {
@@ -120,6 +104,7 @@
     await B.sleep(400);
 
     B.log("chatgpt: submitting…");
+    const before = answers().length;
     const tStart = Date.now();
     let sendBtn = B.pickOne(SEL.sendBtn);
     while (sendBtn && (sendBtn.disabled || sendBtn.getAttribute("aria-disabled") === "true") && Date.now() - tStart < 5000) {
@@ -133,41 +118,38 @@
       composer.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true }));
     }
 
-    // Wait for the assistant message — but bail out early if the rate-limit dialog appears instead.
+    // Wait for a NEW answer container — but bail out early if the rate-limit dialog appears instead.
     B.log("chatgpt: waiting for assistant message…");
     let msg = null;
-    const msgDeadline = tStart + maxWaitMs;
-    while (Date.now() < msgDeadline) {
+    const deadline = tStart + maxWaitMs;
+    while (Date.now() < deadline) {
       const notice = detectRateLimitDialog();
       if (notice) throw new Error("rate-limited: " + notice);
-      msg = B.pickOne([SEL.assistantMsg]);
-      if (msg) break;
+      if (answers().length > before) { msg = latestAnswer(); break; }
       await B.sleep(200);
     }
     if (!msg) throw new Error("chatgpt: no assistant message appeared");
 
-    // Wait for the .markdown container to appear inside the message
-    B.log("chatgpt: waiting for markdown container…");
-    let markdownEl = null;
-    const mdDeadline = tStart + maxWaitMs;
-    while (Date.now() < mdDeadline) {
-      // Re-query the latest assistant message (in case a new one appeared)
-      const allMsgs = document.querySelectorAll(SEL.assistantMsg);
-      const latest = allMsgs[allMsgs.length - 1];
-      markdownEl = latest?.querySelector(SEL.markdown);
-      if (markdownEl) break;
-      await B.sleep(200);
+    B.log("chatgpt: watching for completion…");
+    let text = "", lastChange = Date.now(), how = "timeout";
+    while (Date.now() < deadline) {
+      await B.sleep(400);
+      const notice = detectRateLimitDialog();
+      if (notice) throw new Error("rate-limited: " + notice);
+      const el = latestAnswer();
+      const t = answerText(el);
+      if (t !== text) { text = t; lastChange = Date.now(); }
+      const stableFor = Date.now() - lastChange;
+      // >= 1 char: NP-mode answers are single option digits ("3").
+      if (text.length >= 1 && isDone(el) && stableFor >= 1500) { how = "final-response"; break; }
+      if (text.length >= 1 && stableFor >= 60000) { how = "stable-fallback"; break; }
     }
-    if (!markdownEl) throw new Error("chatgpt: .markdown container never appeared");
-
-    // Use the targeted MutationObserver to wait for streaming completion
-    B.log("chatgpt: observing class attribute for stream completion…");
-    const remainingMs = Math.max(0, maxWaitMs - (Date.now() - tStart));
-    const text = await waitForFinalAnswer(remainingMs);
+    if (!text) throw new Error("chatgpt: timeout, response empty");
+    B.log(`chatgpt: ${how}`);
 
     const ms = Date.now() - tStart;
     B.log(`chatgpt: done after ${ms}ms, ${text.length} chars`);
-    return { answer: text, durationMs: ms };
+    return { answer: text, durationMs: ms, capture: how };
   }
 
   window.__BENCH__.adapter = { name: "chatgpt", ask };

@@ -25,6 +25,8 @@
     ],
     // The single source of truth for the response text and streaming state
     markdownPanel: '.markdown.markdown-main-panel',
+    // 2026-12 redesign (seen on some accounts): one section per answer, settled when done.
+    modelResponse: 'section[data-test-id="model-response"]',
   };
 
   /**
@@ -59,7 +61,12 @@
   /** Re-query the DOM every poll to avoid stale Angular references. */
   function queryResponse() {
     const panel = document.querySelector(SEL.markdownPanel);
-    if (!panel) return { text: "", isBusy: true };
+    if (!panel) {
+      const all = document.querySelectorAll(SEL.modelResponse);
+      if (!all.length) return { text: "", isBusy: true };
+      const sec = all[all.length - 1];
+      return { text: extractText(sec), isBusy: sec.getAttribute("data-turn-status") !== "settled" };
+    }
 
     return {
       text: extractText(panel),
@@ -94,7 +101,7 @@
 
     B.log("gemini: waiting for response panel…");
     // Wait exclusively for the markdown panel, bypassing intermediate loading wrappers
-    const appeared = await B.waitForSelector([SEL.markdownPanel], { timeoutMs: Math.max(0, maxWaitMs - (Date.now() - tStart)) });
+    const appeared = await B.waitForSelector([SEL.markdownPanel, SEL.modelResponse], { timeoutMs: Math.max(0, maxWaitMs - (Date.now() - tStart)) });
     if (!appeared) throw new Error("gemini: no response panel appeared");
 
     B.log("gemini: watching for completion…");

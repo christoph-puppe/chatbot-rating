@@ -389,7 +389,7 @@ async function runAskLane(runId, questions, queue, concurrency, config, total, r
       res.status = M.classifyAnswer(res.answer, res.error);
       const m = await serialUpdate(kAsk(runId), mm => { mm[key] = res; });
       send("LOG", { level: res.error ? "err" : (res.status === "answered" ? "ok" : "warn"),
-        msg: `Q${task.qi + 1}/${task.cb.label}${reps > 1 ? "#" + task.rep : ""}: ${res.error || res.status + " · " + (res.answer || "").length + " chars"}` });
+        msg: `Q${task.qi + 1}/${task.cb.label}${reps > 1 ? "#" + task.rep : ""}: ${res.error || res.status + " · " + (res.answer || "").length + " chars" + (res.capture ? " · " + res.capture : "")}` });
       send("PHASE", { phase: "asking", done: Object.keys(m).length, total });
     }
   };
@@ -422,7 +422,7 @@ async function askOne(runId, cb, question, config) {
     try { resp = await Promise.race([askP, deadlineP]); }
     finally { clearTimeout(deadlineTimer); }
     if (!resp?.ok) throw new Error(resp?.error || "no response");
-    return { chatbot: cb.id, answer: resp.answer, durationMs: resp.durationMs ?? Math.round(performance.now() - t0), error: null };
+    return { chatbot: cb.id, answer: resp.answer, capture: resp.capture || "", durationMs: resp.durationMs ?? Math.round(performance.now() - t0), error: null };
   } catch (e) {
     return { chatbot: cb.id, answer: "", durationMs: Math.round(performance.now() - t0), error: String(e.message) };
   } finally {
