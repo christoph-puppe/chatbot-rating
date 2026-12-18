@@ -16,7 +16,8 @@
 // content scripts inherit page CORS, the service worker does not.
 
 import "./cr-methods.js";
-const M = globalThis.CR_METHODS;   // methodology helpers (family gate, refusal cues, stats, cues)
+const M = globalThis.CR_METHODS;
+const EXT_VERSION = chrome.runtime.getManifest().version;   // manifest.json is the one version source   // methodology helpers (family gate, refusal cues, stats, cues)
 
 // Models (verified against the vendors' model pages 2026-12-18). One model per role, the
 // thinking level is the dial inside a role and is sent on every call:
@@ -509,7 +510,7 @@ function assembleResults(questions, askMap, judgeMap, reps) {
 function runMetaOf(run) {
   return {
     runId: run.runId, methodsVersion: run.methodsVersion || (M && M.METHODS_VERSION) || null,
-    extVersion: "1.2.0",
+    extVersion: EXT_VERSION,
     questionSetSha256: run.questionSetSha256 || null,
     reps: repsOf(run.config), source: run.config?.source || null,
     msgsPerHour: run.config?.msgsPerHour || 0,
@@ -548,7 +549,7 @@ async function exportState() {
   const byStatus = {};
   for (const a of Object.values(askMap || {})) byStatus[statusOf(a)] = (byStatus[statusOf(a)] || 0) + 1;
   return {
-    kind: STATE_KIND, version: 1, extVersion: "1.2.0", exportedAt: new Date().toISOString(),
+    kind: STATE_KIND, version: 1, extVersion: EXT_VERSION, exportedAt: new Date().toISOString(),
     progress: {
       phase: run.phase, state: run.state, questions: nQ,
       cells: nQ * CHATBOTS.length * reps,
