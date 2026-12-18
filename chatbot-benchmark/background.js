@@ -73,7 +73,7 @@ chrome.runtime.onConnect.addListener(port => {
     }
     if (msg.type === "RESTORE_STATE") {
       // fire-and-forget like START: the restored run is driven by the checkpointed engine
-      restoreState(msg.snapshot, msg.keys || {}, msg.retryTransient !== false, msg.sessionQuestions)
+      restoreState(msg.snapshot, msg.keys || {}, msg.retryTransient !== false, msg.sessionQuestions, msg.questionSet)
         .catch(e => { send("ERROR", { message: String(e?.message || e) }); send("DONE", {}); });
     }
     if (msg.type === "RERUN_TRANSIENT") {
@@ -587,7 +587,7 @@ async function exportState() {
   };
 }
 
-async function restoreState(snap, keys, retryTransient, sessionQuestions) {
+async function restoreState(snap, keys, retryTransient, sessionQuestions, questionSet) {
   if (!snap || snap.kind !== STATE_KIND || !snap.run?.runId) throw new Error("not a status file (kind ≠ chatbot-bench-status)");
   if (!keys.geminiKey || !keys.claudeKey) throw new Error("enter both API keys before restoring a status");
   const prev = await lget(K_RUN);
@@ -611,13 +611,35 @@ async function restoreState(snap, keys, retryTransient, sessionQuestions) {
   const config = { ...snap.run.config, ...keys };
   if (sessionQuestions > 0 && config.sessionQuestions > 0) config.sessionQuestions = sessionQuestions;   // today's count
   const run = { ...snap.run, config, phase, state: "running", finished: null, sessionQis: null };
+  // A question file chosen at restore time extends the run with the questions it lacks
+  // (e.g. a status saved by a version that put only one day's questions into the run).
+  const qMap = { ...(snap.qMap || {}) };
+  let added = 0;
+  if (Array.isArray(questionSet) && questionSet.length && Array.isArray(run.questions)) {
+    const have = run.questions.map(q => q.question);
+    run.questions = [...run.questions];
+    for (const raw of questionSet) {
+      const item = typeof raw === "string" ? { question: raw } : raw;
+      if (!item?.question || have.some(h => h === item.question || h.endsWith("\n\n" + item.question))) continue;
+      const entry = { question: applySystem(config, item.question), article: null };
+      if (item.reference) entry.reference = item.reference;
+      if (item.name) entry.name = item.name;
+      qMap[run.questions.length] = entry;
+      run.questions.push(entry);
+      added++;
+    }
+    if (added) {
+      config.sessionQuestions = sessionQuestions > 0 ? sessionQuestions : (config.sessionQuestions || 10);
+      run.questionSetSha256 = await M.sha256Hex(run.questions.map(q => q.question).join("\n"));
+    }
+  }
   currentRunId = runId;   // a still-live driver of another run stops at its next check
   await Promise.all([
-    lset(K_RUN, run), lset(kQ(runId), snap.qMap || {}), lset(kAsk(runId), askMap),
+    lset(K_RUN, run), lset(kQ(runId), qMap), lset(kAsk(runId), askMap),
     lset(kJudge(runId), judgeMap), lset(kTabs(runId), {}),
   ]);
   ensureAlarm();
-  send("LOG", { level: "info", msg: `restored status ${runId} · ${Object.keys(askMap).length} answers, ${Object.keys(judgeMap).length} judgements kept${dropped ? ` · ${dropped} error/empty cells queued again` : ""} · continuing from ${phase}` });
+  send("LOG", { level: "info", msg: `restored status ${runId} · ${Object.keys(askMap).length} answers, ${Object.keys(judgeMap).length} judgements kept${dropped ? ` · ${dropped} error/empty cells queued again` : ""}${added ? ` · ${added} questions added from the question file (${run.questions.length} in the run now)` : ""} · continuing from ${phase}` });
   if (driverLive) send("LOG", { level: "warn", msg: "a previous run is still winding down — the restored run starts within a minute" });
   driveRun();
 }

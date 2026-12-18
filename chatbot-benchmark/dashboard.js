@@ -1521,7 +1521,10 @@ $("status-file").addEventListener("change", async (e) => {
   port.onDisconnect.addListener(() => { state.running = false; $("btn-start").disabled = false; });
   const sessionQuestions = Math.max(1, parseInt($("count")?.value) || 10);
   if (snap.run?.config?.sessionQuestions) log("info", `continuing: this session asks the next ${sessionQuestions} open questions ("Question count")`);
-  port.postMessage({ type: "RESTORE_STATE", snapshot: snap, keys, retryTransient, sessionQuestions });
+  // A question file chosen in the field is sent along: questions the status lacks are added.
+  const questionSet = $("question-file")?.files?.length ? state.questionSet : null;
+  if (questionSet?.length) log("info", `question file chosen: questions missing from the status are added (${questionSet.length} in the file)`);
+  port.postMessage({ type: "RESTORE_STATE", snapshot: snap, keys, retryTransient, sessionQuestions, questionSet });
 });
 
 // ===== re-run transient (empty/error, optionally refused) =====
