@@ -189,6 +189,8 @@ Chrome aggressively throttles background tabs (timers, animations, DOM updates).
 
 ## Version
 
+**v1.3.3** — Grok: grok.com does not finish rendering an answer in a background tab, so 1.3.x captured only its first ~200 chars. The adapter now reads the answer from grok.com's conversation endpoints (`response-node`, then POST `load-responses`; same origin, the page's session), done when `partial` is false and nothing is in flight. DOM capture stays as fallback.
+
 **v1.3.2** — Run section split into **A · new run** and **B · continue a run**. Loading a status no longer starts anything: it shows a summary (questions, answers per bot, how many are open, what continue will ask) and **② continue** starts it. "Question count" applies to every continued run. "⇣ status" is now "⇣ save status".
 
 **v1.3.1** — "⇡ restore status" with a question file chosen adds the questions the status lacks, then continues with "Question count" per session. This carries runs from 1.2.x, which held only one day's questions, into the multi-day flow.

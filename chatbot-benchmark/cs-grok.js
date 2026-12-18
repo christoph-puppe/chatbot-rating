@@ -91,6 +91,49 @@
     return false;
   }
 
+  // ---- Primary path since v1.3.3: read the answer from grok.com's conversation API ----
+  // Like claude.ai, grok.com does not finish rendering an answer in a background tab, so the
+  // DOM held only the first ~200 chars. The content script runs on the grok.com origin and reads
+  // the conversation with the page's own session; nothing leaves the browser.
+  async function captureViaApi(tStart, maxWaitMs) {
+    let conv = null;
+    while (Date.now() - tStart < Math.min(maxWaitMs, 60000)) {
+      const m = location.pathname.match(/\/c\/([0-9a-f-]{36})/);
+      if (m) { conv = m[1]; break; }
+      await B.sleep(300);
+    }
+    if (!conv) return { error: `no /c/<id> url (url=${location.pathname})` };
+    let text = "", lastChange = Date.now(), lastStatus = "";
+    while (Date.now() - tStart < maxWaitMs) {
+      await B.sleep(1500);
+      try {
+        const nr = await fetch(`/rest/app-chat/conversations/${conv}/response-node`, { credentials: "include" });
+        lastStatus = "node " + nr.status;
+        if (!nr.ok) continue;
+        const nodes = await nr.json();
+        const ids = (nodes.responseNodes || []).map(n => n.responseId);
+        const inflight = (nodes.inflightResponses || []).length > 0;
+        const assistantIds = (nodes.responseNodes || []).filter(n => n.sender === "assistant").map(n => n.responseId);
+        if (!assistantIds.length) continue;
+        const lr = await fetch(`/rest/app-chat/conversations/${conv}/load-responses`, {
+          method: "POST", credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ responseIds: ids }),
+        });
+        lastStatus = "load " + lr.status;
+        if (!lr.ok) continue;
+        const data = await lr.json();
+        const resp = (data.responses || []).filter(r => r.sender === "assistant").pop();
+        const t = String(resp?.message || "").trim();
+        if (t !== text) { text = t; lastChange = Date.now(); }
+        const stableFor = Date.now() - lastChange;
+        if (text && resp && resp.partial === false && !inflight && stableFor >= 1500) return { text, how: "api" };
+        if (text && stableFor >= 60000) return { text, how: "api stable-fallback" };
+      } catch (e) { lastStatus = String(e?.message || e); }
+    }
+    return text ? { text, how: "api timeout" } : { error: `api: no assistant text (${lastStatus})` };
+  }
+
   async function ask(question, { maxWaitMs = 300000 } = {}) {
     B.log("grok: locating composer…");
     const composer = await B.waitForSelector(SEL.composer, { timeoutMs: maxWaitMs });
@@ -116,6 +159,14 @@
       composer.focus();
       composer.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true }));
     }
+
+    const api = await captureViaApi(tStart, maxWaitMs);
+    if (api.text) {
+      const ms = Date.now() - tStart;
+      B.log(`grok: ${api.how} after ${ms}ms, ${api.text.length} chars`);
+      return { answer: api.text, durationMs: ms, capture: api.how };
+    }
+    B.log(`grok: api capture failed (${api.error}) — falling back to the DOM`);
 
     B.log("grok: waiting for assistant message…");
     // Wait for either the explicit message wrapper or the markdown body
