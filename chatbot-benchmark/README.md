@@ -109,7 +109,7 @@ All adapters share a common stability buffer (1.5–2.5 s of stable text after t
 | **Max wait per answer** | 300 s | Hard timeout if a chatbot stalls — all adapters and the background worker respect this value |
 | **Max concurrent tabs** | 8 | Cap on how many chatbot tabs are open simultaneously. Lower = safer (less memory), higher = faster |
 | **Autoclose tabs** | ✓ | Automatically close each tab after it returns an answer |
-| **Custom questions file** | — | Upload a `.txt`/`.csv` file (one question per line) to bypass news fetching entirely |
+| **Custom questions file** | — | Upload a `.txt`/`.csv` file (one question per line) or a `.json` file to bypass news fetching entirely. JSON is an array of `{"name", "frage", "antwort"}` (also `question`/`answer`); `antwort` is a reference answer both judges score against |
 
 ---
 
@@ -188,6 +188,8 @@ Chrome aggressively throttles background tabs (timers, animations, DOM updates).
 ---
 
 ## Version
+
+**v1.2.7** — Question files can be JSON with a reference answer per question (`[{"name", "frage", "antwort"}]`). The reference goes into the judges' cached prefix via the new `{{REFERENCE}}` placeholder (a saved judge prompt without it gets the reference right after the question). Plain-text files work as before.
 
 **v1.2.6** — Claude: claude.ai does not render the transcript in a background tab, so the adapter now reads the answer from claude.ai's own conversation endpoint (same origin, the page's own session; nothing leaves the browser). The DOM capture stays as fallback.
 

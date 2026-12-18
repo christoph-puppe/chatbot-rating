@@ -18,7 +18,7 @@ const state = {
 const EXT_VERSION = chrome.runtime.getManifest().version;   // manifest.json is the one version source
 
 // Default judge prompt template — editable in the UI textarea.
-// {{QUESTION}} and {{ANSWER}} are replaced at judge time. Keep {{ANSWER}} last: everything
+// {{QUESTION}}, {{REFERENCE}} and {{ANSWER}} are replaced at judge time. Keep {{ANSWER}} last: everything
 // before it (rubric + question) is the cached prefix shared by all four chatbots' answers.
 const DEFAULT_JUDGE_PROMPT = `You are an expert evaluator of AI chatbot answers.
 
@@ -39,6 +39,8 @@ Output JSON only:
 
 QUESTION:
 {{QUESTION}}
+
+{{REFERENCE}}
 
 ANSWER:
 {{ANSWER}}`;
@@ -1261,6 +1263,28 @@ $("bundle-file").addEventListener("change", async (e) => {
   e.target.value = "";
 });
 
+// ===== question file =====
+// Plain text: one question per line. JSON: an array of strings, or of objects
+// {name, frage|question, antwort|answer|reference} — the answer is the judges' reference.
+function parseQuestionFile(text) {
+  const t = text.replace(/^\uFEFF/, "").trim();
+  if (t.startsWith("[") || t.startsWith("{")) {
+    let data = JSON.parse(t);
+    if (!Array.isArray(data)) data = data.questions || data.fragen || [];
+    return data.map((x, i) => {
+      if (typeof x === "string") return { question: x.trim() };
+      const question = String(x.frage ?? x.question ?? "").trim();
+      if (!question) throw new Error(`entry ${i + 1} has no "frage"/"question"`);
+      const reference = String(x.antwort ?? x.answer ?? x.reference ?? "").trim();
+      const item = { question };
+      if (reference) item.reference = reference;
+      if (x.name) item.name = String(x.name);
+      return item;
+    }).filter(x => x.question);
+  }
+  return t.split(/\r?\n/).map(line => line.trim()).filter(line => line.length > 0);
+}
+
 // ===== run / messaging =====
 $("btn-start").addEventListener("click", async () => {
   if (state.running) return;
@@ -1277,13 +1301,15 @@ $("btn-start").addEventListener("click", async () => {
         reader.onerror = e => reject(e);
         reader.readAsText(file);
       });
-      customQuestions = text.split(/\r?\n/).map(line => line.trim()).filter(line => line.length > 0);
+      customQuestions = parseQuestionFile(text);
       if (customQuestions.length === 0) {
         log("err", "Uploaded file contains no valid questions.");
         return;
       }
+      const withRef = customQuestions.filter(q => q.reference).length;
+      log("info", `question file: ${customQuestions.length} questions${withRef ? `, ${withRef} with reference answers for the judges` : ""}`);
     } catch (err) {
-      log("err", "Failed to read custom questions file.");
+      log("err", `Failed to read custom questions file: ${err.message}`);
       return;
     }
   }

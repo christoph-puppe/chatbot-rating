@@ -284,7 +284,13 @@ async function prepareQuestions(run) {
   if (config.customQuestions && config.customQuestions.length) {
     const qMap = (await lget(kQ(runId))) || {};
     if (!Object.keys(qMap).length) {
-      config.customQuestions.forEach((q, i) => { qMap[i] = { question: applySystem(config, q), article: null }; });
+      // An item is a plain question string, or {question, reference?, name?} from a JSON question file.
+      config.customQuestions.forEach((q, i) => {
+        const item = typeof q === "string" ? { question: q } : q;
+        qMap[i] = { question: applySystem(config, item.question), article: null };
+        if (item.reference) qMap[i].reference = item.reference;
+        if (item.name) qMap[i].name = item.name;
+      });
       await lset(kQ(runId), qMap);
     }
     send("PHASE", { phase: "news", done: 1, total: 1 });
@@ -444,10 +450,10 @@ async function runJudging(run, questions, emitted) {
     for (const cb of CHATBOTS)
       for (let rep = 0; rep < reps; rep++) {
         const key = taskKey(qi, cb.id, rep);
-        if (askMap[key]) tasks.push({ qi, key, ar: askMap[key], question: questions[qi].question });
+        if (askMap[key]) tasks.push({ qi, key, ar: askMap[key], question: questions[qi].question, reference: questions[qi].reference });
       }
   for (const t of tasks) t.warm = (t.ar.status || (t.ar.error ? "error" : (!t.ar.answer ? "empty" : "answered"))) === "answered";
-  await runJudgeGroups(tasks, async ({ qi, key, ar, question }) => {
+  await runJudgeGroups(tasks, async ({ qi, key, ar, question, reference }) => {
     if (currentRunId !== runId) return;                   // superseded by a newer run
     if (((await lget(kJudge(runId))) || {})[key]) { await maybeEmit(runId, qi, questions, emitted, reps); return; }
     const status = ar.status || (ar.error ? "error" : (!ar.answer ? "empty" : "answered"));
@@ -458,8 +464,8 @@ async function runJudging(run, questions, emitted) {
       send("LOG", { level: "debug", msg: `  Q${qi + 1}/${ar.chatbot}: judging skipped (${status})` });
     } else {
       const [g, c] = await Promise.all([
-        withRetry(() => judgeWithGemini(question, ar.answer, config.geminiKey, config.judgePrompt), 3).catch(e => ({ error: e.message })),
-        withRetry(() => judgeWithClaude(question, ar.answer, config.claudeKey, config.judgePrompt), 3).catch(e => ({ error: e.message })),
+        withRetry(() => judgeWithGemini(question, ar.answer, config.geminiKey, config.judgePrompt, reference), 3).catch(e => ({ error: e.message })),
+        withRetry(() => judgeWithClaude(question, ar.answer, config.claudeKey, config.judgePrompt, reference), 3).catch(e => ({ error: e.message })),
       ]);
       await sleep(2000); // intentional throttle
       scored = { gemini: g, claude: c };
@@ -488,7 +494,7 @@ async function maybeEmit(runId, qi, questions, emitted, reps) {
     }
   if (!answers.length) return;
   emitted.add(qi);
-  send("PARTIAL_RESULT", { index: qi, result: { question: questions[qi].question, article: questions[qi].article, answers } });
+  send("PARTIAL_RESULT", { index: qi, result: { question: questions[qi].question, reference: questions[qi].reference, name: questions[qi].name, article: questions[qi].article, answers } });
 }
 
 function assembleResults(questions, askMap, judgeMap, reps) {
@@ -904,8 +910,8 @@ Output JSON with one key: question (string).`;
   return out.question;
 }
 
-async function judgeWithGemini(question, answer, geminiKey, customPrompt) {
-  const prompt = buildJudgePrompt(question, answer, customPrompt);
+async function judgeWithGemini(question, answer, geminiKey, customPrompt, reference) {
+  const prompt = buildJudgePrompt(question, answer, customPrompt, reference);
   const schema = {
     type: "object",
     properties: {
@@ -924,8 +930,8 @@ async function judgeWithGemini(question, answer, geminiKey, customPrompt) {
 // answer comes after it. The same question is judged for all four chatbots within a few
 // minutes, so answers 2-4 read the prefix from cache (Opus 5.5 caches prefixes >= 512
 // tokens; tools + rubric + question usually clear that). The log line shows read/write.
-async function judgeWithClaude(question, answer, claudeKey, customPrompt) {
-  const { prefix, suffix } = buildJudgePrompt(question, answer, customPrompt);
+async function judgeWithClaude(question, answer, claudeKey, customPrompt, reference) {
+  const { prefix, suffix } = buildJudgePrompt(question, answer, customPrompt, reference);
   const messages = [{
     role: "user",
     content: [
@@ -978,12 +984,21 @@ async function judgeWithClaude(question, answer, claudeKey, customPrompt) {
   return extractJson(text || blocks.filter(b => b.type === "text").map(b => b.text).join("\n"));
 }
 
-// Returns { prefix, suffix }: prefix = everything up to {{ANSWER}} (rubric + question,
-// identical for all four chatbots → cacheable), suffix = the answer and what follows it.
-function buildJudgePrompt(question, answer, customTemplate) {
+// Returns { prefix, suffix }: prefix = everything up to {{ANSWER}} (rubric + question +
+// reference answer, identical for all four chatbots → cacheable), suffix = the answer.
+// A reference answer goes where the template says {{REFERENCE}}; a template without that
+// placeholder (e.g. one saved before v1.2.7) gets it right after the question.
+const REFERENCE_NOTE = "REFERENCE ANSWER (quality-checked by a domain expert). Use it as the factual baseline for both scores: points it makes that the ANSWER misses lower COMPLETENESS, statements that contradict it lower PRECISION. Do not penalise correct points the reference does not mention.";
+function buildJudgePrompt(question, answer, customTemplate, reference) {
   const template = customTemplate || DEFAULT_JUDGE_TEMPLATE;
   const at = template.indexOf("{{ANSWER}}");
-  const fill = t => t.replace(/\{\{QUESTION\}\}/g, question);
+  const ref = (reference || "").trim();
+  const hasSlot = template.includes("{{REFERENCE}}");
+  const fill = t => {
+    let out = t.replace(/\{\{REFERENCE\}\}/g, ref ? `${REFERENCE_NOTE}\n${ref}` : "(no reference answer for this question)");
+    const q = ref && !hasSlot ? `${question}\n\n${REFERENCE_NOTE}\n${ref}` : question;
+    return out.replace(/\{\{QUESTION\}\}/g, q);
+  };
   if (at < 0) {
     // Custom template without an {{ANSWER}} placeholder: keep it whole, append the answer.
     return { prefix: fill(template), suffix: `\n\nANSWER:\n${answer}` };
@@ -1014,6 +1029,8 @@ Output JSON only:
 QUESTION:
 {{QUESTION}}
 
+{{REFERENCE}}
+
 ANSWER:
 {{ANSWER}}`;
 
@@ -1031,7 +1048,7 @@ async function rejudge(config, existingResults) {
     for (let ci = 0; ci < results[qi].answers.length; ci++) {
       const ar = results[qi].answers[ci];
       if (ar.error || !ar.answer) continue;
-      judgeTasks.push({ qi, ci, question: results[qi].question, ar });
+      judgeTasks.push({ qi, ci, question: results[qi].question, reference: results[qi].reference, ar });
       totalAnswers++;
     }
   }
@@ -1044,10 +1061,10 @@ async function rejudge(config, existingResults) {
   const keepAliveInterval = setInterval(() => { chrome.runtime.getPlatformInfo().catch(() => {}); }, 15000);
   for (const t of judgeTasks) t.warm = true;   // rejudge only queues answered cells
   await runJudgeGroups(judgeTasks, async (task) => {
-    const { qi, ci, question, ar } = task;
+    const { qi, ci, question, reference, ar } = task;
     const [gScore, cScore] = await Promise.all([
-      withRetry(() => judgeWithGemini(question, ar.answer, config.geminiKey, config.judgePrompt), 3).catch(e => ({ error: e.message })),
-      withRetry(() => judgeWithClaude(question, ar.answer, config.claudeKey, config.judgePrompt), 3).catch(e => ({ error: e.message })),
+      withRetry(() => judgeWithGemini(question, ar.answer, config.geminiKey, config.judgePrompt, reference), 3).catch(e => ({ error: e.message })),
+      withRetry(() => judgeWithClaude(question, ar.answer, config.claudeKey, config.judgePrompt, reference), 3).catch(e => ({ error: e.message })),
     ]);
     await sleep(2000);
     send("LOG", { level: "debug", msg: `  Q${qi+1}/${ar.chatbot}: gemini=${fmtScore(gScore)} claude=${fmtScore(cScore)}` });
