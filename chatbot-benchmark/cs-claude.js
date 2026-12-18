@@ -252,7 +252,8 @@
         if (t !== text) { text = t; lastChange = Date.now(); }
         const stableFor = Date.now() - lastChange;
         const stopped = !!(last && last.stop_reason);
-        if (text && stopped && stableFor >= 1500) return { text, how: `api stop_reason=${last.stop_reason}` };
+        const model = { model: last?.model || data.model || null, settings: data.settings ? JSON.stringify(data.settings).slice(0, 200) : null };
+        if (text && stopped && stableFor >= 1500) return { text, how: `api stop_reason=${last.stop_reason}`, model };
         if (text && stableFor >= 8000 && !document.querySelector(SEL.stopBtn)) return { text, how: "api stable" };
         break;
       }
@@ -294,7 +295,7 @@
       if (api.text) {
         const ms = Date.now() - tStart;
         B.log(`claude: ${api.how} after ${ms}ms, ${api.text.length} chars`);
-        return { answer: api.text, durationMs: ms, capture: api.how };
+        return { answer: api.text, durationMs: ms, capture: api.how, model: api.model || null };
       }
       B.log(`claude: api capture failed: ${api.error}`);
       let fb;

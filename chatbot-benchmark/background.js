@@ -443,7 +443,7 @@ async function askOne(runId, cb, question, config) {
     try { resp = await Promise.race([askP, deadlineP]); }
     finally { clearTimeout(deadlineTimer); }
     if (!resp?.ok) throw new Error(resp?.error || "no response");
-    return { chatbot: cb.id, answer: resp.answer, capture: resp.capture || "", durationMs: resp.durationMs ?? Math.round(performance.now() - t0), error: null };
+    return { chatbot: cb.id, answer: resp.answer, capture: resp.capture || "", model: resp.model || null, durationMs: resp.durationMs ?? Math.round(performance.now() - t0), error: null };
   } catch (e) {
     return { chatbot: cb.id, answer: "", durationMs: Math.round(performance.now() - t0), error: String(e.message) };
   } finally {
@@ -859,6 +859,7 @@ async function geminiCall(apiKey, prompt, schema, label = "gemini", model = GEMI
   };
   // A non-streaming Gemini 4 call stops at its per-hop cap (64K on Neon/Hydrogen, 32K on
   // Carbon) with finishReason CONTINUATION; resend the same body with the token to continue.
+  let servedModel = null;
   let text = "", token = null;
   const MAX_HOPS = 3;
   for (let hop = 1; hop <= MAX_HOPS; hop++) {
@@ -874,6 +875,7 @@ async function geminiCall(apiKey, prompt, schema, label = "gemini", model = GEMI
       throw new Error(`gemini ${res.status}: ${t.slice(0, 200)}`);
     }
     const data = await res.json();
+    servedModel = data.modelVersion || servedModel;
     const cand = data.candidates?.[0] || {};
     text += (cand.content?.parts || []).filter(p => !p.thought).map(p => p.text || "").join("");
     const u = data.usageMetadata || {};
@@ -883,7 +885,10 @@ async function geminiCall(apiKey, prompt, schema, label = "gemini", model = GEMI
     if (!(cand.finishReason === "CONTINUATION" || (cand.finishReason === "MAX_TOKENS" && token))) break;
     if (hop === MAX_HOPS) throw new Error(`gemini: still ${cand.finishReason} after ${MAX_HOPS} hops`);
   }
-  return extractJson(text);
+  const out = extractJson(text);
+  // Which model and thinking level produced this result — stored with each verdict.
+  if (out && typeof out === "object" && !Array.isArray(out)) out._model = { requested: model, served: servedModel || model, thinkingLevel: level };
+  return out;
 }
 
 // ---------- token / cache usage per model ----------
@@ -1026,7 +1031,10 @@ async function judgeWithClaude(question, answer, claudeKey, customPrompt, refere
   let lastTool = -1;
   blocks.forEach((b, i) => { if (b.type !== "text") lastTool = i; });
   const text = blocks.slice(lastTool + 1).filter(b => b.type === "text").map(b => b.text).join("");
-  return extractJson(text || blocks.filter(b => b.type === "text").map(b => b.text).join("\n"));
+  const verdict = extractJson(text || blocks.filter(b => b.type === "text").map(b => b.text).join("\n"));
+  // data.model differs from CLAUDE_MODEL when the server-side fallback answered.
+  if (verdict && typeof verdict === "object" && !Array.isArray(verdict)) verdict._model = { requested: CLAUDE_MODEL, served: data.model || CLAUDE_MODEL, effort: CLAUDE_EFFORT };
+  return verdict;
 }
 
 // Returns { prefix, suffix }: prefix = everything up to {{ANSWER}} (rubric + question +

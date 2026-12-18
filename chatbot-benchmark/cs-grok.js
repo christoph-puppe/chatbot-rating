@@ -127,7 +127,8 @@
         const t = String(resp?.message || "").trim();
         if (t !== text) { text = t; lastChange = Date.now(); }
         const stableFor = Date.now() - lastChange;
-        if (text && resp && resp.partial === false && !inflight && stableFor >= 1500) return { text, how: "api" };
+        const model = resp ? { model: resp.model || null, thinkingMs: resp.thinkingStartTime && resp.thinkingEndTime ? Date.parse(resp.thinkingEndTime) - Date.parse(resp.thinkingStartTime) : null } : null;
+        if (text && resp && resp.partial === false && !inflight && stableFor >= 1500) return { text, how: "api", model };
         if (text && stableFor >= 60000) return { text, how: "api stable-fallback" };
       } catch (e) { lastStatus = String(e?.message || e); }
     }
@@ -164,7 +165,7 @@
     if (api.text) {
       const ms = Date.now() - tStart;
       B.log(`grok: ${api.how} after ${ms}ms, ${api.text.length} chars`);
-      return { answer: api.text, durationMs: ms, capture: api.how };
+      return { answer: api.text, durationMs: ms, capture: api.how, model: api.model || null };
     }
     B.log(`grok: api capture failed (${api.error}) — falling back to the DOM`);
 

@@ -272,8 +272,8 @@
 
         try {
           const t0 = performance.now();
-          const { answer, capture } = await a.ask(msg.question, { maxWaitMs: msg.maxWaitMs });
-          reply({ ok: true, answer: answer || "", capture: capture || "", durationMs: Math.round(performance.now() - t0) });
+          const { answer, capture, model } = await a.ask(msg.question, { maxWaitMs: msg.maxWaitMs });
+          reply({ ok: true, answer: answer || "", capture: capture || "", model: model || null, durationMs: Math.round(performance.now() - t0) });
         } catch (e) {
           err("ask failed:", e);
           reply({ ok: false, error: String(e?.message || e) });
