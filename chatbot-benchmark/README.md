@@ -189,6 +189,8 @@ Chrome aggressively throttles background tabs (timers, animations, DOM updates).
 
 ## Version
 
+**v1.2.4** — Claude fallback no longer depends on how claude.ai nests its messages: it takes the feed text after the question.
+
 **v1.2.3** — Adapters fixed for the December 2026 chatbot UIs. ChatGPT waits for a new `[data-turn-response="answer"]` and finishes on `[data-final-response]` with the Stop button gone. Grok finishes when `composer-stop` and the "Generating" status disappear, and its answer no longer starts with "Grok". Claude falls back to the message feed when `data-is-streaming` does not appear within 5 s, and a failed capture puts the DOM it saw into the error. Gemini also reads the redesigned `section[data-test-id="model-response"]`. The log line of each answer names how it was captured.
 
 **v1.2.2** — Status download/restore (`⇣ status`, `⇡ restore status`): snapshot a run at any point and continue it later or in another profile. The version now comes from `manifest.json` alone and shows in the dashboard header.

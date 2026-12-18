@@ -135,17 +135,21 @@
       const all = document.querySelectorAll(sel);
       if (all.length) return { el: all[all.length - 1], via: sel };
     }
-    // Feed: the last message block that does not contain the question.
-    const feed = document.querySelector(SEL.feed);
-    if (feed) {
-      const probe = (question || "").slice(0, 60).trim();
-      const kids = Array.from(feed.children).filter(k => (k.innerText || "").trim());
-      for (let i = kids.length - 1; i >= 0; i--) {
-        const k = kids[i];
-        if (k.matches(SEL.userMsg) || k.querySelector(SEL.userMsg)) break;
-        if (probe && (k.innerText || "").includes(probe)) break;
-        const md = k.querySelectorAll('[class*="markdown"]');
-        return { el: md.length ? md[md.length - 1] : k, via: "feed" };
+    // Feed: everything after the last occurrence of the question is the answer. This does
+    // not depend on how claude.ai nests its message blocks.
+    const root = document.querySelector(SEL.feed) || document.querySelector("main");
+    if (root) {
+      const all = extractText(root);
+      const probe = (question || "").trim().slice(-60);
+      let at = probe ? all.lastIndexOf(probe) : -1, rest = "";
+      if (at >= 0) rest = all.slice(at + probe.length).trim();
+      else if (probe) {   // whitespace in the rendered question can differ
+        const flat = all.replace(/\s+/g, " "), p2 = probe.replace(/\s+/g, " ");
+        at = flat.lastIndexOf(p2);
+        if (at >= 0) rest = flat.slice(at + p2.length).trim();
+      }
+      if (rest) {
+        return { el: root, via: root.matches(SEL.feed) ? "feed-text" : "main-text", text: rest };
       }
     }
     return null;
@@ -159,7 +163,7 @@
       const stop = !!document.querySelector(SEL.stopBtn);
       if (stop) sawStop = true;
       const hit = findResponseEl(question);
-      const t = hit ? extractText(hit.el) : "";
+      const t = hit ? (hit.text ?? extractText(hit.el)) : "";
       if (hit && !logged && t) {
         logged = true;
         via = `${hit.via} ${describe(hit.el).slice(0, 120)}`;
