@@ -196,7 +196,7 @@ async function startBenchmark(config) {
   await lset(K_RUN, { runId, config, phase: "preparing", state: "running", articles: null, questions: null, started: new Date().toISOString() });
   await Promise.all([lset(kQ(runId), {}), lset(kAsk(runId), {}), lset(kJudge(runId), {}), lset(kTabs(runId), {})]);
   ensureAlarm();
-  send("LOG", { level: "info", msg: `starting run · ${config.count} questions · source=${config.source}` });
+  send("LOG", { level: "info", msg: `starting run · ${config.customQuestions?.length || config.count} questions · source=${config.customQuestions?.length ? "question file" : config.source}` });
   driveRun();
 }
 
@@ -508,7 +508,7 @@ function assembleResults(questions, askMap, judgeMap, reps) {
         const sc = judgeMap[key] || { gemini: null, claude: null };
         answers.push({ ...ar, scores: { gemini: sc.gemini, claude: sc.claude }, errored: sc.errored });
       }
-    return { question: q.question, article: q.article, answers };
+    return { question: q.question, reference: q.reference, name: q.name, article: q.article, answers };
   });
 }
 

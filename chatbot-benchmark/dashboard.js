@@ -1245,20 +1245,34 @@ $("btn-export-bundle").addEventListener("click", () => {
   dlFile(`chatbot-bench-bundle-${runStamp()}.json`, JSON.stringify(bundle, null, 2), "application/json");
   log("ok", "exported run bundle (manifest + questions + results — no API keys)");
 });
+// Several bundles (e.g. one per day) can be selected at once; they are merged into one result
+// set. A question that appears twice keeps the later bundle's result.
 $("bundle-file").addEventListener("change", async (e) => {
-  const f = e.target.files?.[0]; if (!f) return;
+  const files = Array.from(e.target.files || []); if (!files.length) return;
   try {
-    const b = JSON.parse(await f.text());
-    if (!Array.isArray(b.results)) throw new Error("not a run bundle (no results array)");
-    state.results = b.results;
-    state.runMeta = b.manifest || null;
-    state.questions = b.questions || [];
-    if (b.userRatings) state.userRatings = b.userRatings;
+    const merged = [], seen = new Map(), questions = [];
+    let manifest = null, ratings = {};
+    for (const f of files) {
+      const b = JSON.parse(await f.text());
+      if (!Array.isArray(b.results)) throw new Error(`${f.name}: not a run bundle (no results array)`);
+      for (const r of b.results) {
+        if (!r) continue;
+        if (seen.has(r.question)) merged[seen.get(r.question)] = r;
+        else { seen.set(r.question, merged.length); merged.push(r); }
+      }
+      for (const q of b.questions || []) if (!questions.includes(q)) questions.push(q);
+      manifest = b.manifest || manifest;
+      if (b.userRatings) ratings = { ...ratings, ...b.userRatings };      // keyed by question + chatbot
+    }
+    state.results = merged;
+    state.runMeta = manifest;
+    state.questions = questions;
+    state.userRatings = { ...state.userRatings, ...ratings };
     $("results-body").innerHTML = "";
     state.results.forEach((r, i) => { if (r) renderResultRow(i, r); });
     ["btn-export", "btn-infographic", "btn-rejudge", "btn-rerun-transient", "btn-export-questions", "btn-export-bundle", "btn-blind-judge"].forEach(id => $(id)?.classList.remove("hidden"));
     $("rerun-refused-wrap")?.classList.remove("hidden");
-    log("ok", `imported bundle · ${state.results.filter(Boolean).length} questions · re-judge/export enabled`);
+    log("ok", `imported ${files.length} bundle${files.length > 1 ? "s" : ""} · ${state.results.length} questions · re-judge/export enabled`);
   } catch (err) { log("err", "bundle import failed: " + err.message); }
   e.target.value = "";
 });
@@ -1308,6 +1322,15 @@ $("btn-start").addEventListener("click", async () => {
       }
       const withRef = customQuestions.filter(q => q.reference).length;
       log("info", `question file: ${customQuestions.length} questions${withRef ? `, ${withRef} with reference answers for the judges` : ""}`);
+      // Spread a long file over several runs: skip questions that already have results
+      // (from imported bundles), then take the next `count`.
+      const qText = q => typeof q === "string" ? q : q.question;
+      const done = (state.results || []).filter(r => r && r.answers?.some(a => a.answer && !a.error)).map(r => r.question);
+      const open = customQuestions.filter(q => !done.some(d => d === qText(q) || d.endsWith("\n\n" + qText(q))));
+      const n = Math.max(1, parseInt($("count")?.value) || 10);
+      customQuestions = open.slice(0, n);
+      if (!customQuestions.length) { log("ok", "all questions of this file already have results — nothing left to ask"); return; }
+      log("info", `this run: ${customQuestions.length} questions (${customQuestions.length < open.length ? `${open.length - customQuestions.length} still open after it, ` : ""}${customQuestions.length && done.length ? `${done.length} already done from imported bundles` : "none done before"})`);
     } catch (err) {
       log("err", `Failed to read custom questions file: ${err.message}`);
       return;
@@ -1341,7 +1364,7 @@ $("btn-start").addEventListener("click", async () => {
   $("btn-export").classList.add("hidden");
   $("btn-infographic").classList.add("hidden");
   setStatus("running", "running");
-  log("info", `starting · ${config.count} questions · source=${config.source}`);
+  log("info", `starting · ${customQuestions?.length || config.count} questions · source=${customQuestions?.length ? "question file" : config.source}`);
 
   // open port
   const port = chrome.runtime.connect({ name: "dashboard" });

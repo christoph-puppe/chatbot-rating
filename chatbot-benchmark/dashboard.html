@@ -1047,7 +1047,8 @@
         </div>
         <div class="field">
           <label>Question count</label>
-          <input id="count" type="number" min="1" max="20" value="10">
+          <input id="count" type="number" min="1" max="100" value="10">
+          <div class="hint">With a question file: how many to ask in this run. Questions already in an imported bundle are skipped, so import yesterday's bundle(s) first and the next open ones run.</div>
         </div>
         <div class="field">
           <label>Max wait per answer (s)</label>
@@ -1074,7 +1075,7 @@
         <div class="field">
           <label>Custom Questions File (Overrides News Source)</label>
           <input id="question-file" type="file" accept=".txt,.csv,.json" style="padding: 6px;">
-          <div class="hint">Upload a .txt or .csv file with one question per line. Will bypass Hacker News fetch.</div>
+          <div class="hint">.txt/.csv with one question per line, or .json with [{name, frage, antwort}] — antwort is the judges' reference. Bypasses the news fetch.</div>
         </div>
       </div>
       <div class="row" style="margin-top: 16px;">
@@ -1118,7 +1119,7 @@
         <button id="btn-infographic" class="btn ghost hidden">⇣ export infographic</button>
         <button id="btn-export-questions" class="btn ghost hidden">⇣ questions.txt</button>
         <button id="btn-export-bundle" class="btn ghost hidden">⇣ run bundle</button>
-        <label id="btn-import-bundle" class="btn ghost">⇡ import bundle<input type="file" id="bundle-file" accept=".json" hidden></label>
+        <label id="btn-import-bundle" class="btn ghost">⇡ import bundle<input type="file" id="bundle-file" accept=".json" multiple hidden></label>
         <button id="btn-export-status" class="btn ghost" title="Download the run's full state at any point (no API keys)">⇣ status</button>
         <label id="btn-restore-status" class="btn ghost" title="Load a status file and continue it: done cells are kept, missing ones run">⇡ restore status<input type="file" id="status-file" accept=".json" hidden></label>
         <label style="font-size:11px;color:var(--text-quiet);display:inline-flex;align-items:center;gap:5px" title="On restore, ask error/empty cells again"><input type="checkbox" id="status-retry-transient" checked> retry errors</label>

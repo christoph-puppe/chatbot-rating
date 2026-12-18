@@ -189,6 +189,8 @@ Chrome aggressively throttles background tabs (timers, animations, DOM updates).
 
 ## Version
 
+**v1.2.8** — Long question files over several days: "Question count" (up to 100) limits a run from a question file, and questions that already have answers in imported bundles are skipped. Import bundles accepts several files at once and merges them. Bundles now carry each question's reference answer and name.
+
 **v1.2.7** — Question files can be JSON with a reference answer per question (`[{"name", "frage", "antwort"}]`). The reference goes into the judges' cached prefix via the new `{{REFERENCE}}` placeholder (a saved judge prompt without it gets the reference right after the question). Plain-text files work as before.
 
 **v1.2.6** — Claude: claude.ai does not render the transcript in a background tab, so the adapter now reads the answer from claude.ai's own conversation endpoint (same origin, the page's own session; nothing leaves the browser). The DOM capture stays as fallback.
