@@ -18,8 +18,15 @@
 import "./cr-methods.js";
 const M = globalThis.CR_METHODS;   // methodology helpers (family gate, refusal cues, stats, cues)
 
-const GEMINI_MODEL = "gemini-3.1-pro-preview";
-const CLAUDE_MODEL = "claude-opus-4-7";
+// Judge + question-generator models (verified against the vendors' model pages 2026-12-18).
+// gemini-4-carbon is Google's top reasoning tier (successor of 3.1 Pro / 4 Argon);
+// claude-opus-5-5 is Anthropic's current Opus. Bump both together and note it in the README.
+const GEMINI_MODEL = "gemini-4-carbon";
+const GEMINI_THINKING = "low";        // carbon accepts low | medium | high (no minimal)
+const CLAUDE_MODEL = "claude-opus-5-5";
+const CLAUDE_EFFORT = "medium";       // Opus 5.5 default, pinned so a default change can't move scores
+const CLAUDE_MAX_TOKENS = 16000;      // thinking + web search + JSON; 800 truncated mid-answer
+const CLAUDE_MAX_RESUMES = 3;         // pause_turn resumes for the server-side web-search loop
 
 const CHATBOTS = [
   { id: "claude",  url: "https://claude.ai/new",            label: "Claude" },
@@ -484,7 +491,7 @@ function assembleResults(questions, askMap, judgeMap, reps) {
 function runMetaOf(run) {
   return {
     runId: run.runId, methodsVersion: run.methodsVersion || (M && M.METHODS_VERSION) || null,
-    extVersion: "1.1.0",
+    extVersion: "1.2.0",
     questionSetSha256: run.questionSetSha256 || null,
     reps: repsOf(run.config), source: run.config?.source || null,
     msgsPerHour: run.config?.msgsPerHour || 0,
@@ -699,30 +706,64 @@ async function fetchNews(source, count) {
 
 // ---------- Gemini API: question generation + judging ----------
 
-async function geminiCall(apiKey, prompt, schema) {
+// Gemini prompts are sent as [stable prefix part, varying suffix part]. Implicit caching
+// matches the request from its first token, so everything that repeats across calls
+// (rubric, question) goes first and the per-call text (the answer) last. Gemini 4 only
+// caches prefixes >= 4,096 tokens, so the default prompts do not hit today; a longer
+// custom rubric does, and the per-call log line shows it.
+async function geminiCall(apiKey, prompt, schema, label = "gemini") {
+  const { prefix, suffix } = typeof prompt === "string" ? { prefix: prompt, suffix: "" } : prompt;
+  const parts = [{ text: prefix }];
+  if (suffix) parts.push({ text: suffix });
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
   const body = {
-    contents: [{ role: "user", parts: [{ text: prompt }] }],
+    contents: [{ role: "user", parts }],
     tools: [{ googleSearch: {} }],
     generationConfig: {
       responseMimeType: "application/json",
       responseJsonSchema: schema,
-      thinkingConfig: { thinkingLevel: "low" }, // judging is fine on low
+      thinkingConfig: { thinkingLevel: GEMINI_THINKING }, // judging is fine on low
     },
   };
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
-    body: JSON.stringify(body),
-  });
-  if (!res.ok) {
-    const t = await res.text().catch(() => "");
-    throw new Error(`gemini ${res.status}: ${t.slice(0, 200)}`);
+  // Non-streaming Gemini 4 Carbon stops at 32,768 thinking+output tokens per hop with
+  // finishReason CONTINUATION; resend the same body with the token to continue.
+  let text = "", token = null;
+  const MAX_HOPS = 3;
+  for (let hop = 1; hop <= MAX_HOPS; hop++) {
+    const req = token ? { ...body, continuationToken: token } : body;
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+      body: JSON.stringify(req),
+      signal: AbortSignal.timeout(600_000),
+    });
+    if (!res.ok) {
+      const t = await res.text().catch(() => "");
+      throw new Error(`gemini ${res.status}: ${t.slice(0, 200)}`);
+    }
+    const data = await res.json();
+    const cand = data.candidates?.[0] || {};
+    text += (cand.content?.parts || []).filter(p => !p.thought).map(p => p.text || "").join("");
+    const u = data.usageMetadata || {};
+    send("LOG", { level: "debug", msg: `  ${label}: ${GEMINI_MODEL} hop ${hop} ${cand.finishReason || "?"} · in ${u.promptTokenCount ?? "?"} · cached ${u.cachedContentTokenCount ?? 0} · thought ${u.thoughtsTokenCount ?? 0} · out ${u.candidatesTokenCount ?? "?"}` });
+    token = cand.continuationToken || null;
+    if (!(cand.finishReason === "CONTINUATION" || (cand.finishReason === "MAX_TOKENS" && token))) break;
+    if (hop === MAX_HOPS) throw new Error(`gemini: still ${cand.finishReason} after ${MAX_HOPS} hops`);
   }
-  const data = await res.json();
-  const text = (data.candidates?.[0]?.content?.parts || []).map(p => p.text || "").join("\n");
-  const cleaned = text.replace(/^\s*```(?:json)?/i, "").replace(/```\s*$/i, "").trim();
-  return JSON.parse(cleaned);
+  return extractJson(text);
+}
+
+// Tolerant JSON parse: grounded / web-searching calls sometimes wrap the object in prose or fences.
+function extractJson(text) {
+  const trim = String(text || "").trim();
+  try { return JSON.parse(trim); } catch {}
+  const stripped = trim.replace(/^\s*```(?:json)?/i, "").replace(/```\s*$/i, "").trim();
+  try { return JSON.parse(stripped); } catch {}
+  const a = stripped.lastIndexOf("{"), e = stripped.lastIndexOf("}");
+  for (let s0 = stripped.indexOf("{"); s0 >= 0 && s0 <= a; s0 = stripped.indexOf("{", s0 + 1)) {
+    try { return JSON.parse(stripped.slice(s0, e + 1)); } catch {}
+  }
+  throw new Error(`could not extract JSON from: ${trim.slice(0, 120)}`);
 }
 
 async function generateQuestion(article, geminiKey, customPrompt) {
@@ -746,7 +787,7 @@ Output JSON with one key: question (string).`;
     properties: { question: { type: "string" } },
     required: ["question"],
   };
-  const out = await geminiCall(geminiKey, prompt, schema);
+  const out = await geminiCall(geminiKey, prompt, schema, "question-gen");
   return out.question;
 }
 
@@ -761,45 +802,85 @@ async function judgeWithGemini(question, answer, geminiKey, customPrompt) {
     },
     required: ["completeness", "precision", "reasoning"],
   };
-  return await geminiCall(geminiKey, prompt, schema);
+  return await geminiCall(geminiKey, prompt, schema, "judge/gemini");
 }
 
 // ---------- Claude API: judging ----------
 
+// Prompt caching: the rubric + question prefix carries a cache_control breakpoint, the
+// answer comes after it. The same question is judged for all four chatbots within a few
+// minutes, so answers 2-4 read the prefix from cache (Opus 5.5 caches prefixes >= 512
+// tokens; tools + rubric + question usually clear that). The log line shows read/write.
 async function judgeWithClaude(question, answer, claudeKey, customPrompt) {
-  const prompt = buildJudgePrompt(question, answer, customPrompt);
-  const res = await fetch("https://api.anthropic.com/v1/messages", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-api-key": claudeKey,
-      "anthropic-version": "2023-06-01",
-      "anthropic-dangerous-direct-browser-access": "true",
-    },
-    body: JSON.stringify({
-      model: CLAUDE_MODEL,
-      max_tokens: 800,
-      tools: [{ type: "web_search" }],
-      messages: [{ role: "user", content: prompt + "\n\nReply with ONLY a JSON object, no prose, no markdown fences." }],
-    }),
-  });
-  if (!res.ok) {
-    const t = await res.text().catch(() => "");
-    throw new Error(`claude ${res.status}: ${t.slice(0, 200)}`);
+  const { prefix, suffix } = buildJudgePrompt(question, answer, customPrompt);
+  const messages = [{
+    role: "user",
+    content: [
+      { type: "text", text: prefix, cache_control: { type: "ephemeral" } },
+      { type: "text", text: suffix + "\n\nReply with ONLY a JSON object, no prose, no markdown fences." },
+    ],
+  }];
+  const body = {
+    model: CLAUDE_MODEL,
+    max_tokens: CLAUDE_MAX_TOKENS,
+    output_config: { effort: CLAUDE_EFFORT },
+    tools: [{ type: "web_search_20260318", name: "web_search", max_uses: 3 }],
+    // On a safety-classifier decline, re-run on the API's default fallback model in the same call.
+    fallbacks: "default",
+  };
+  let data = null;
+  for (let resume = 0; resume <= CLAUDE_MAX_RESUMES; resume++) {
+    const res = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-api-key": claudeKey,
+        "anthropic-version": "2023-06-01",
+        "anthropic-beta": "server-side-fallback-2026-07-01",
+        "anthropic-dangerous-direct-browser-access": "true",
+      },
+      body: JSON.stringify({ ...body, messages }),
+      signal: AbortSignal.timeout(600_000),
+    });
+    if (!res.ok) {
+      const t = await res.text().catch(() => "");
+      throw new Error(`claude ${res.status}: ${t.slice(0, 200)}`);
+    }
+    data = await res.json();
+    const u = data.usage || {};
+    send("LOG", { level: "debug", msg: `  judge/claude: ${data.model || CLAUDE_MODEL} ${data.stop_reason} · in ${u.input_tokens ?? "?"} · cache read ${u.cache_read_input_tokens ?? 0} / write ${u.cache_creation_input_tokens ?? 0} · out ${u.output_tokens ?? "?"}` });
+    // Server-side web search hit its iteration limit: append the turn unchanged and resume.
+    if (data.stop_reason !== "pause_turn") break;
+    messages.push({ role: "assistant", content: data.content });
   }
-  const data = await res.json();
-  const text = (data.content || []).map(b => b.text || "").join("\n");
-  const cleaned = text.replace(/^\s*```(?:json)?/i, "").replace(/```\s*$/i, "").trim();
-  return JSON.parse(cleaned);
+  if (data.stop_reason === "refusal") throw new Error(`claude refused (${data.stop_details?.category || "no category"})`);
+  if (data.stop_reason === "pause_turn") throw new Error(`claude: still pause_turn after ${CLAUDE_MAX_RESUMES} resumes`);
+  if (data.stop_reason === "max_tokens") throw new Error(`claude: hit max_tokens (${CLAUDE_MAX_TOKENS})`);
+  // The verdict is the text after the last tool result; earlier text blocks are search narration.
+  const blocks = data.content || [];
+  let lastTool = -1;
+  blocks.forEach((b, i) => { if (b.type !== "text") lastTool = i; });
+  const text = blocks.slice(lastTool + 1).filter(b => b.type === "text").map(b => b.text).join("");
+  return extractJson(text || blocks.filter(b => b.type === "text").map(b => b.text).join("\n"));
 }
 
+// Returns { prefix, suffix }: prefix = everything up to {{ANSWER}} (rubric + question,
+// identical for all four chatbots → cacheable), suffix = the answer and what follows it.
 function buildJudgePrompt(question, answer, customTemplate) {
-  if (customTemplate) {
-    return customTemplate
-      .replace(/\{\{QUESTION\}\}/g, question)
-      .replace(/\{\{ANSWER\}\}/g, answer);
+  const template = customTemplate || DEFAULT_JUDGE_TEMPLATE;
+  const at = template.indexOf("{{ANSWER}}");
+  const fill = t => t.replace(/\{\{QUESTION\}\}/g, question);
+  if (at < 0) {
+    // Custom template without an {{ANSWER}} placeholder: keep it whole, append the answer.
+    return { prefix: fill(template), suffix: `\n\nANSWER:\n${answer}` };
   }
-  return `You are an expert evaluator of AI chatbot answers.
+  return {
+    prefix: fill(template.slice(0, at)),
+    suffix: answer + fill(template.slice(at + "{{ANSWER}}".length)).replace(/\{\{ANSWER\}\}/g, answer),
+  };
+}
+
+const DEFAULT_JUDGE_TEMPLATE = `You are an expert evaluator of AI chatbot answers.
 
 Score the ANSWER below 0–10 on two dimensions:
 
@@ -813,15 +894,14 @@ Score the ANSWER below 0–10 on two dimensions:
   5 = mixed — some specifics, some hand-waving, possibly minor errors
   10 = accurate, specific, well-supported, no notable errors
 
+Output JSON only:
+{"completeness": <int 0-10>, "precision": <int 0-10>, "reasoning": "<one or two sentence justification>"}
+
 QUESTION:
-${question}
+{{QUESTION}}
 
 ANSWER:
-${answer}
-
-Output JSON only:
-{"completeness": <int 0-10>, "precision": <int 0-10>, "reasoning": "<one or two sentence justification>"}`;
-}
+{{ANSWER}}`;
 
 // ---------- re-judge existing answers ----------
 
