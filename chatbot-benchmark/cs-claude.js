@@ -129,6 +129,19 @@
     return `<${el.tagName.toLowerCase()} ${attrs}>`;
   }
 
+  // UI text that follows the answer when the whole page body is the search root.
+  const FOOTER_RE = /\n[^\n]*(Claude can make mistakes|Claude kann Fehler machen|Write your prompt to Claude|Reply to Claude|Antworte Claude)[\s\S]*$/i;
+  function stripFooter(t) { return t.replace(FOOTER_RE, "").trim(); }
+
+  /** What the page looks like, for the error message when nothing was captured. */
+  function pageDiag(question) {
+    const body = document.body?.innerText || "";
+    const probe = (question || "").trim().slice(-40);
+    const roles = Array.from(new Set(Array.from(document.querySelectorAll("[role]")).map(e => e.getAttribute("role")))).slice(0, 15).join(",");
+    const ids = Array.from(new Set(Array.from(document.querySelectorAll("[data-testid]")).map(e => e.getAttribute("data-testid")))).slice(-20).join(",");
+    return `url=${location.pathname} q-in-body=${probe ? body.includes(probe) : "?"} bodyLen=${body.length} main=${!!document.querySelector("main")} roles=[${roles}] testids=[${ids}] tail=${JSON.stringify(body.slice(-160))}`;
+  }
+
   /** The newest element that looks like an assistant response, or null. */
   function findResponseEl(question) {
     for (const sel of SEL.response) {
@@ -137,7 +150,7 @@
     }
     // Feed: everything after the last occurrence of the question is the answer. This does
     // not depend on how claude.ai nests its message blocks.
-    const root = document.querySelector(SEL.feed) || document.querySelector("main");
+    const root = document.querySelector(SEL.feed) || document.querySelector('[role="log"]') || document.querySelector("main") || document.body;
     if (root) {
       const all = extractText(root);
       const probe = (question || "").trim().slice(-60);
@@ -149,7 +162,7 @@
         if (at >= 0) rest = flat.slice(at + p2.length).trim();
       }
       if (rest) {
-        return { el: root, via: root.matches(SEL.feed) ? "feed-text" : "main-text", text: rest };
+        return { el: root, via: `text-after-question in ${root.tagName.toLowerCase()}${root.getAttribute("role") ? "[role=" + root.getAttribute("role") + "]" : ""}`, text: stripFooter(rest) };
       }
     }
     return null;
@@ -177,10 +190,10 @@
     }
     if (!text) {
       const feed = document.querySelector(SEL.feed);
-      const diag = `feed=${describe(feed)} children=${feed ? feed.children.length : 0} last=${describe(feed?.lastElementChild)}`;
+      const diag = `feed=${describe(feed)} ${pageDiag(question)}`;
       B.log(`claude: nothing captured. ${diag}`);
       // The diagnostics go into the error so they reach the dashboard log.
-      throw new Error(`claude: timeout, response empty (${diag.slice(0, 300)})`);
+      throw new Error(`claude: timeout, response empty (${diag.slice(0, 900)})`);
     }
     return { text, how: "timeout", via };
   }
