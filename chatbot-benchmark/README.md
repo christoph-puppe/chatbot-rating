@@ -189,6 +189,8 @@ Chrome aggressively throttles background tabs (timers, animations, DOM updates).
 
 ## Version
 
+**v1.2.6** — Claude: claude.ai does not render the transcript in a background tab, so the adapter now reads the answer from claude.ai's own conversation endpoint (same origin, the page's own session; nothing leaves the browser). The DOM capture stays as fallback.
+
 **v1.2.5** — Claude fallback searches the whole page when there is no feed element, and its error names the URL, roles, test ids and the page tail.
 
 **v1.2.4** — Claude fallback no longer depends on how claude.ai nests its messages: it takes the feed text after the question.

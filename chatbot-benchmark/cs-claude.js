@@ -190,12 +190,75 @@
     }
     if (!text) {
       const feed = document.querySelector(SEL.feed);
-      const diag = `feed=${describe(feed)} ${pageDiag(question)}`;
+      const diag = `hidden=${document.hidden} feed=${describe(feed)} ${pageDiag(question)}`;
       B.log(`claude: nothing captured. ${diag}`);
       // The diagnostics go into the error so they reach the dashboard log.
       throw new Error(`claude: timeout, response empty (${diag.slice(0, 900)})`);
     }
     return { text, how: "timeout", via };
+  }
+
+  // ---- Primary path since 2026-12: read the answer from claude.ai's own conversation API ----
+  // Background tabs do not render the claude.ai transcript (the feed is missing from the DOM
+  // until the tab is shown), so DOM capture fails there. The content script runs on the
+  // claude.ai origin, so it can read the conversation the page just created, with the
+  // page's own session cookie. Nothing leaves the browser.
+
+  async function orgIds() {
+    const ids = [];
+    const m = document.cookie.match(/(?:^|;\s*)lastActiveOrg=([0-9a-f-]{36})/);
+    if (m) ids.push(m[1]);
+    try {
+      const r = await fetch("/api/organizations", { credentials: "include" });
+      if (r.ok) for (const o of await r.json()) if (o?.uuid && !ids.includes(o.uuid)) ids.push(o.uuid);
+    } catch {}
+    return ids;
+  }
+
+  function messageText(m) {
+    if (Array.isArray(m?.content) && m.content.length) {
+      return m.content.filter(c => c?.type === "text" && c.text).map(c => c.text).join("\n\n").trim();
+    }
+    return String(m?.text || "").trim();
+  }
+
+  async function captureViaApi(tStart, maxWaitMs) {
+    // The page moves to /chat/<uuid> once the message is sent.
+    let conv = null;
+    while (Date.now() - tStart < Math.min(maxWaitMs, 60000)) {
+      const m = location.pathname.match(/\/chat\/([0-9a-f-]{36})/);
+      if (m) { conv = m[1]; break; }
+      await B.sleep(300);
+    }
+    if (!conv) return { error: `no /chat/<id> url (url=${location.pathname}, hidden=${document.hidden})` };
+    const orgs = await orgIds();
+    if (!orgs.length) return { error: "no organization id" };
+
+    let org = null, text = "", lastChange = Date.now(), lastStatus = "";
+    while (Date.now() - tStart < maxWaitMs) {
+      await B.sleep(1500);
+      for (const o of (org ? [org] : orgs)) {
+        let r;
+        try {
+          r = await fetch(`/api/organizations/${o}/chat_conversations/${conv}?tree=True&rendering_mode=messages&render_all_tools=true`, { credentials: "include" });
+        } catch (e) { lastStatus = String(e.message || e); continue; }
+        lastStatus = String(r.status);
+        if (!r.ok) continue;
+        org = o;
+        const data = await r.json();
+        const msgs = (data.chat_messages || []).filter(m => m.sender === "assistant");
+        const last = msgs[msgs.length - 1];
+        const t = last ? messageText(last) : "";
+        if (t !== text) { text = t; lastChange = Date.now(); }
+        const stableFor = Date.now() - lastChange;
+        const stopped = !!(last && last.stop_reason);
+        if (text && stopped && stableFor >= 1500) return { text, how: `api stop_reason=${last.stop_reason}` };
+        if (text && stableFor >= 8000 && !document.querySelector(SEL.stopBtn)) return { text, how: "api stable" };
+        break;
+      }
+      if (!org && Date.now() - tStart > 30000) return { error: `conversation api status ${lastStatus}` };
+    }
+    return text ? { text, how: "api timeout" } : { error: `api: no assistant text (status ${lastStatus})` };
   }
 
   async function ask(question, { maxWaitMs = 300000 } = {}) {
@@ -226,7 +289,18 @@
     B.log("claude: waiting for streaming wrapper…");
     const appeared = await B.waitForSelector([SEL.streamingWrapper], { timeoutMs: Math.min(5000, Math.max(0, maxWaitMs - (Date.now() - tStart))) });
     if (!appeared) {
-      const { text, how, via } = await captureFallback(question, tStart, maxWaitMs);
+      B.log(`claude: no streaming wrapper (hidden=${document.hidden}) — reading the conversation API`);
+      const api = await captureViaApi(tStart, maxWaitMs);
+      if (api.text) {
+        const ms = Date.now() - tStart;
+        B.log(`claude: ${api.how} after ${ms}ms, ${api.text.length} chars`);
+        return { answer: api.text, durationMs: ms, capture: api.how };
+      }
+      B.log(`claude: api capture failed: ${api.error}`);
+      let fb;
+      try { fb = await captureFallback(question, tStart, maxWaitMs); }
+      catch (e) { throw new Error(`${e.message} [api: ${api.error}]`); }
+      const { text, how, via } = fb;
       const ms = Date.now() - tStart;
       B.log(`claude: ${how} after ${ms}ms, ${text.length} chars`);
       return { answer: text, durationMs: ms, capture: `fallback ${how} via ${via}` };
