@@ -73,7 +73,7 @@ chrome.runtime.onConnect.addListener(port => {
     }
     if (msg.type === "RESTORE_STATE") {
       // fire-and-forget like START: the restored run is driven by the checkpointed engine
-      restoreState(msg.snapshot, msg.keys || {}, msg.retryTransient !== false, msg.sessionQuestions, msg.questionSet)
+      restoreState(msg.snapshot, msg.keys || {}, msg.retryTransient !== false, msg.sessionQuestions, msg.questionSet, msg.productConfig)
         .catch(e => { send("ERROR", { message: String(e?.message || e) }); send("DONE", {}); });
     }
     if (msg.type === "RERUN_TRANSIENT") {
@@ -443,7 +443,7 @@ async function askOne(runId, cb, question, config) {
     try { resp = await Promise.race([askP, deadlineP]); }
     finally { clearTimeout(deadlineTimer); }
     if (!resp?.ok) throw new Error(resp?.error || "no response");
-    return { chatbot: cb.id, answer: resp.answer, capture: resp.capture || "", model: resp.model || null, durationMs: resp.durationMs ?? Math.round(performance.now() - t0), error: null };
+    return { chatbot: cb.id, answer: resp.answer, capture: resp.capture || "", model: resp.model || null, preflight: config.productConfig?.[cb.id] || null, askedAt: new Date().toISOString(), durationMs: resp.durationMs ?? Math.round(performance.now() - t0), error: null };
   } catch (e) {
     return { chatbot: cb.id, answer: "", durationMs: Math.round(performance.now() - t0), error: String(e.message) };
   } finally {
@@ -587,7 +587,7 @@ async function exportState() {
   };
 }
 
-async function restoreState(snap, keys, retryTransient, sessionQuestions, questionSet) {
+async function restoreState(snap, keys, retryTransient, sessionQuestions, questionSet, productConfig) {
   if (!snap || snap.kind !== STATE_KIND || !snap.run?.runId) throw new Error("not a status file (kind ≠ chatbot-bench-status)");
   if (!keys.geminiKey || !keys.claudeKey) throw new Error("enter both API keys before restoring a status");
   const prev = await lget(K_RUN);
@@ -610,6 +610,8 @@ async function restoreState(snap, keys, retryTransient, sessionQuestions, questi
   const phase = snap.run.questions ? "asking" : "preparing";   // later phases skip what is done
   const config = { ...snap.run.config, ...keys };
   if (sessionQuestions > 0) config.sessionQuestions = sessionQuestions;   // today's count ("Question count")
+  // Today's pre-flight applies to this session; every answer stores the one it ran under.
+  if (productConfig && Object.keys(productConfig).length) config.productConfig = productConfig;
   const run = { ...snap.run, config, phase, state: "running", finished: null, sessionQis: null };
   // A question file chosen at restore time extends the run with the questions it lacks
   // (e.g. a status saved by a version that put only one day's questions into the run).

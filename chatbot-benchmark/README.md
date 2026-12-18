@@ -189,6 +189,8 @@ Chrome aggressively throttles background tabs (timers, animations, DOM updates).
 
 ## Version
 
+**v1.3.5** — Pre-flight gets a *thinking level* field. Every answer stores the pre-flight it ran under (`preflight`) and `askedAt`; continuing a run applies today's pre-flight to the new session.
+
 **v1.3.4** — Provenance per cell: each judge verdict stores `_model` (requested and served model, thinking level or effort; a Claude fallback shows as a different served model). Each answer stores `model` where the chatbot reports it (Grok: model and thinking time from its conversation API; Claude: model if the conversation JSON carries one).
 
 **v1.3.3** — Grok: grok.com does not finish rendering an answer in a background tab, so 1.3.x captured only its first ~200 chars. The adapter now reads the answer from grok.com's conversation endpoints (`response-node`, then POST `load-responses`; same origin, the page's session), done when `partial` is false and nothing is in flight. DOM capture stays as fallback.

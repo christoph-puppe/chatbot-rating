@@ -169,6 +169,7 @@ async function saveProductConfig() {
   const pc = {};
   for (const cb of CHATBOTS) pc[cb] = {
     modelLabel: $(`pf-${cb}-model`)?.value?.trim() || "",
+    level: $(`pf-${cb}-level`)?.value?.trim() || "",
     plan: $(`pf-${cb}-plan`)?.value?.trim() || "",
     memoryOff: $(`pf-${cb}-memoff`)?.checked || false,
     search: $(`pf-${cb}-search`)?.value || "unknown",
@@ -185,7 +186,8 @@ function renderPreflight() {
     const c = state.productConfig[cb] || {};
     return `<div class="pf-row">
       <b>${PF_LABELS[cb]}</b>
-      <input id="pf-${cb}-model" placeholder="model label (e.g. Sonnet 5)" value="${pfEsc(c.modelLabel)}">
+      <input id="pf-${cb}-model" placeholder="model / mode (e.g. Sonnet 5.5)" value="${pfEsc(c.modelLabel)}">
+      <input id="pf-${cb}-level" placeholder="thinking level (e.g. medium, Expert)" value="${pfEsc(c.level)}">
       <input id="pf-${cb}-plan" placeholder="plan" value="${pfEsc(c.plan)}">
       <label><input type="checkbox" id="pf-${cb}-memoff" ${c.memoryOff ? "checked" : ""}> memory off</label>
       <select id="pf-${cb}-search" title="web search / tools state (recorded, not required)">
@@ -1560,7 +1562,8 @@ $("btn-resume").addEventListener("click", async () => {
   state.port = port;
   port.onMessage.addListener(msg => handleBgMessage(msg));
   port.onDisconnect.addListener(() => { state.running = false; $("btn-start").disabled = false; });
-  port.postMessage({ type: "RESTORE_STATE", snapshot: snap, keys, retryTransient, sessionQuestions, questionSet });
+  await saveProductConfig();
+  port.postMessage({ type: "RESTORE_STATE", snapshot: snap, keys, retryTransient, sessionQuestions, questionSet, productConfig: state.productConfig });
   state.pendingStatus = null;
 });
 
