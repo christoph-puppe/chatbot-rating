@@ -1327,7 +1327,7 @@ $("btn-start").addEventListener("click", async () => {
   await saveKeys();
 
   const fileInput = $("question-file");
-  let customQuestions = null;
+  let customQuestions = null, sessionQuestions = 0;
   // The question set comes from the selected file, or else from the imported bundle, which
   // carries the whole set — so day 2 needs only the bundle.
   let fullSet = null;
@@ -1354,17 +1354,12 @@ $("btn-start").addEventListener("click", async () => {
     state.questionSet = fullSet;
     const withRef = fullSet.filter(q => q.reference).length;
     log("info", `question set: ${fullSet.length} questions${withRef ? `, ${withRef} with reference answers for the judges` : ""}`);
-    // Spread a long set over several runs: skip questions that already have results
-    // (from imported bundles), then take the next `count`.
-    const qText = q => typeof q === "string" ? q : q.question;
-    const done = (state.results || []).filter(r => r && r.answers?.some(a => a.answer && !a.error)).map(r => r.question);
-    const open = fullSet.filter(q => !done.some(d => d === qText(q) || d.endsWith("\n\n" + qText(q))));
-    const n = Math.max(1, parseInt($("count")?.value) || 10);
-    customQuestions = open.slice(0, n);
-    if (!customQuestions.length) { log("ok", "all questions of this set already have results — nothing left to ask"); return; }
-    log("info", `this run: ${customQuestions.length} questions · ${open.length - customQuestions.length} still open after it · ${done.length} already done`);
-    // Keep earlier results so this run's bundle is cumulative.
-    state.priorResults = (state.results || []).filter(Boolean);
+    // The run holds the whole set; "Question count" is how many of them this session asks.
+    // A later session continues via "⇣ status" / "⇡ restore status".
+    customQuestions = fullSet;
+    sessionQuestions = Math.max(1, parseInt($("count")?.value) || 10);
+    if (sessionQuestions < fullSet.length) log("info", `this session asks ${sessionQuestions} of ${fullSet.length} questions · download "⇣ status" afterwards to continue later`);
+    state.priorResults = [];
   } else {
     state.priorResults = [];
   }
@@ -1381,6 +1376,7 @@ $("btn-start").addEventListener("click", async () => {
     productConfig: state.productConfig,
     autoclose: $("autoclose") ? $("autoclose").checked : true,
     customQuestions,
+    sessionQuestions,
     judgePrompt: $('judge-prompt')?.value?.trim() || DEFAULT_JUDGE_PROMPT,
     questionPrompt: $('question-prompt')?.value?.trim() || DEFAULT_QUESTION_PROMPT,
     systemMessage: $('system-message')?.value?.trim() || "",
@@ -1396,7 +1392,7 @@ $("btn-start").addEventListener("click", async () => {
   $("btn-export").classList.add("hidden");
   $("btn-infographic").classList.add("hidden");
   setStatus("running", "running");
-  log("info", `starting · ${customQuestions?.length || config.count} questions · source=${customQuestions?.length ? "question file" : config.source}`);
+  log("info", `starting · ${customQuestions?.length ? `${Math.min(sessionQuestions, customQuestions.length)} of ${customQuestions.length}` : config.count} questions · source=${customQuestions?.length ? "question file" : config.source}`);
 
   // open port
   const port = chrome.runtime.connect({ name: "dashboard" });
@@ -1523,7 +1519,9 @@ $("status-file").addEventListener("change", async (e) => {
   state.port = port;
   port.onMessage.addListener(msg => handleBgMessage(msg));
   port.onDisconnect.addListener(() => { state.running = false; $("btn-start").disabled = false; });
-  port.postMessage({ type: "RESTORE_STATE", snapshot: snap, keys, retryTransient });
+  const sessionQuestions = Math.max(1, parseInt($("count")?.value) || 10);
+  if (snap.run?.config?.sessionQuestions) log("info", `continuing: this session asks the next ${sessionQuestions} open questions ("Question count")`);
+  port.postMessage({ type: "RESTORE_STATE", snapshot: snap, keys, retryTransient, sessionQuestions });
 });
 
 // ===== re-run transient (empty/error, optionally refused) =====

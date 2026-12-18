@@ -73,7 +73,7 @@ chrome.runtime.onConnect.addListener(port => {
     }
     if (msg.type === "RESTORE_STATE") {
       // fire-and-forget like START: the restored run is driven by the checkpointed engine
-      restoreState(msg.snapshot, msg.keys || {}, msg.retryTransient !== false)
+      restoreState(msg.snapshot, msg.keys || {}, msg.retryTransient !== false, msg.sessionQuestions)
         .catch(e => { send("ERROR", { message: String(e?.message || e) }); send("DONE", {}); });
     }
     if (msg.type === "RERUN_TRANSIENT") {
@@ -223,11 +223,12 @@ async function onConnectReattach() {
   const run = await lget(K_RUN);
   if (!run) return;
   if (run.state === "running") resumeIfNeeded();
-  else if (run.state === "done" && run.questions) {
+  else if ((run.state === "done" || run.state === "paused") && run.questions) {
     const askMap = (await lget(kAsk(run.runId))) || {};
     const judgeMap = (await lget(kJudge(run.runId))) || {};
+    const asked = qi => CHATBOTS.some(cb => askMap[taskKey(qi, cb.id, 0)]);
     send("QUESTIONS_READY", { questions: run.questions.map(q => ({ question: q.question, article: q.article })) });
-    send("RESULTS", { results: assembleResults(run.questions, askMap, judgeMap, repsOf(run.config)), runMeta: runMetaOf(run) });
+    send("RESULTS", { results: assembleResults(run.questions, askMap, judgeMap, repsOf(run.config)).map((r, qi) => asked(qi) ? r : null), runMeta: runMetaOf(run) });
     send("DONE", {});
   }
 }
@@ -338,8 +339,22 @@ async function runAsking(run, questions) {
   send("PHASE", { phase: "asking", done: have, total });
   send("LOG", { level: "info", msg: `asking ${total} tasks (${questions.length} × ${CHATBOTS.length} chatbots${reps > 1 ? " × " + reps + " reps" : ""})` });
   const concurrency = Math.max(1, Math.min(40, config.maxConcurrent ?? config.concurrency ?? 8));
+  // Session quota (multi-day runs): ask only the next `sessionQuestions` questions that still
+  // have open cells. The pick is stored on the run, so a worker restart resumes the same set
+  // instead of picking new ones.
+  let qis = questions.map((_, qi) => qi);
+  if (config.sessionQuestions > 0) {
+    if (!Array.isArray(run.sessionQis)) {
+      const askMap = (await lget(kAsk(runId))) || {};
+      const open = qis.filter(qi => CHATBOTS.some(cb => Array.from({ length: reps }, (_, r) => r).some(r => !askMap[taskKey(qi, cb.id, r)])));
+      run.sessionQis = open.slice(0, config.sessionQuestions);
+      await patchRun({ sessionQis: run.sessionQis });
+      send("LOG", { level: "info", msg: `this session: questions ${run.sessionQis.map(q => q + 1).join(", ") || "none"} · ${open.length - run.sessionQis.length} still open after it` });
+    }
+    qis = run.sessionQis;
+  }
   const queue = [];
-  for (let qi = 0; qi < questions.length; qi++)
+  for (const qi of qis)
     for (const cb of CHATBOTS)
       for (let rep = 0; rep < reps; rep++) queue.push({ qi, cb, rep });
   await runAskLane(runId, questions, queue, concurrency, config, total, reps);
@@ -529,10 +544,16 @@ function runMetaOf(run) {
 async function finishRun(run, questions) {
   const askMap = (await lget(kAsk(run.runId))) || {};
   const judgeMap = (await lget(kJudge(run.runId))) || {};
-  await patchRun({ state: "done", finished: new Date().toISOString() });
+  const reps = repsOf(run.config);
+  const asked = qi => CHATBOTS.some(cb => askMap[taskKey(qi, cb.id, 0)]);
+  const openQ = questions.filter((_, qi) => !asked(qi)).length;
+  await patchRun({ state: openQ ? "paused" : "done", finished: new Date().toISOString(), sessionQis: null });
   const run2 = (await lget(K_RUN)) || run;
-  send("RESULTS", { results: assembleResults(questions, askMap, judgeMap, repsOf(run.config)), runMeta: runMetaOf(run2) });
-  send("LOG", { level: "ok", msg: "run complete" });
+  // Questions not asked yet (later sessions) are left out of the results instead of empty rows.
+  const results = assembleResults(questions, askMap, judgeMap, reps).map((r, qi) => asked(qi) ? r : null);
+  send("RESULTS", { results, runMeta: runMetaOf(run2) });
+  if (openQ) send("LOG", { level: "ok", msg: `session complete · ${questions.length - openQ} of ${questions.length} questions done, ${openQ} open · download "⇣ status" and restore it next time to continue` });
+  else send("LOG", { level: "ok", msg: "run complete" });
   stopKeepAlive();
   send("DONE", {});
 }
@@ -566,7 +587,7 @@ async function exportState() {
   };
 }
 
-async function restoreState(snap, keys, retryTransient) {
+async function restoreState(snap, keys, retryTransient, sessionQuestions) {
   if (!snap || snap.kind !== STATE_KIND || !snap.run?.runId) throw new Error("not a status file (kind ≠ chatbot-bench-status)");
   if (!keys.geminiKey || !keys.claudeKey) throw new Error("enter both API keys before restoring a status");
   const prev = await lget(K_RUN);
@@ -587,7 +608,9 @@ async function restoreState(snap, keys, retryTransient) {
   // judge records whose answer is gone are stale
   for (const k of Object.keys(judgeMap)) if (!askMap[k]) delete judgeMap[k];
   const phase = snap.run.questions ? "asking" : "preparing";   // later phases skip what is done
-  const run = { ...snap.run, config: { ...snap.run.config, ...keys }, phase, state: "running", finished: null };
+  const config = { ...snap.run.config, ...keys };
+  if (sessionQuestions > 0 && config.sessionQuestions > 0) config.sessionQuestions = sessionQuestions;   // today's count
+  const run = { ...snap.run, config, phase, state: "running", finished: null, sessionQis: null };
   currentRunId = runId;   // a still-live driver of another run stops at its next check
   await Promise.all([
     lset(K_RUN, run), lset(kQ(runId), snap.qMap || {}), lset(kAsk(runId), askMap),

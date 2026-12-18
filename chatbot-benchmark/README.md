@@ -189,6 +189,8 @@ Chrome aggressively throttles background tabs (timers, animations, DOM updates).
 
 ## Version
 
+**v1.3.0** — Multi-day runs through the status file. With a question file the run holds the whole set and "Question count" is how many questions one session asks. The session judges what it asked, ends as *paused*, and "⇣ status" saves it; "⇡ restore status" next time asks the next open questions (the count in the field at restore time applies). A worker restart resumes the same session pick. The final session ends as *done* with all results.
+
 **v1.2.10** — The question file is read when chosen, so a bundle exported without a run already carries the set.
 
 **v1.2.9** — Bundles carry the whole question set and are cumulative (earlier results + this run's). Day 2 onwards: import yesterday's bundle, start, export — no question file needed.
