@@ -552,7 +552,7 @@ async function finishRun(run, questions) {
   // Questions not asked yet (later sessions) are left out of the results instead of empty rows.
   const results = assembleResults(questions, askMap, judgeMap, reps).map((r, qi) => asked(qi) ? r : null);
   send("RESULTS", { results, runMeta: runMetaOf(run2) });
-  if (openQ) send("LOG", { level: "ok", msg: `session complete · ${questions.length - openQ} of ${questions.length} questions done, ${openQ} open · download "⇣ status" and restore it next time to continue` });
+  if (openQ) send("LOG", { level: "ok", msg: `session complete · ${questions.length - openQ} of ${questions.length} questions done, ${openQ} open · press "⇣ save status" now; next time use "B · continue a run" with that file` });
   else send("LOG", { level: "ok", msg: "run complete" });
   stopKeepAlive();
   send("DONE", {});
@@ -609,7 +609,7 @@ async function restoreState(snap, keys, retryTransient, sessionQuestions, questi
   for (const k of Object.keys(judgeMap)) if (!askMap[k]) delete judgeMap[k];
   const phase = snap.run.questions ? "asking" : "preparing";   // later phases skip what is done
   const config = { ...snap.run.config, ...keys };
-  if (sessionQuestions > 0 && config.sessionQuestions > 0) config.sessionQuestions = sessionQuestions;   // today's count
+  if (sessionQuestions > 0) config.sessionQuestions = sessionQuestions;   // today's count ("Question count")
   const run = { ...snap.run, config, phase, state: "running", finished: null, sessionQis: null };
   // A question file chosen at restore time extends the run with the questions it lacks
   // (e.g. a status saved by a version that put only one day's questions into the run).

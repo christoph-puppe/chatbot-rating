@@ -150,7 +150,7 @@ After a run completes, click **▶ Blind Judge** to enter a full-screen side-by-
 | **Infographic** | Standalone `.html` | Dark‑mode report ranked by the **clean** score, with refusal counts, per‑question heatmap, circularity method footnote, and a reproducibility stamp |
 | **Questions** | `.txt` | One question per line — re‑runnable via the Custom Questions file input |
 | **Run bundle** | `.json` | Manifest + questions + results + your ratings (no API keys) — re‑import to re‑render, re‑judge, or re‑export |
-| **Status** | `.json` | The whole checkpoint at any moment, also mid-run: run record, questions, every answer and judgement so far, progress counts — **no API keys**. **⇡ restore status** loads it and continues: done cells are kept, missing ones are generated / asked / judged; with *retry errors* (default on) error/empty cells run again. A finished status restores to its results without new calls |
+| **Status** | `.json` | The whole checkpoint at any moment, also mid-run: run record, questions, every answer and judgement so far, progress counts — **no API keys**. **B · continue a run** loads it (① load status file shows what it holds, ② continue starts it): done cells are kept, missing ones are generated / asked / judged; with *retry errors* (default on) error/empty cells run again. A finished status restores to its results without new calls |
 
 ---
 
@@ -188,6 +188,8 @@ Chrome aggressively throttles background tabs (timers, animations, DOM updates).
 ---
 
 ## Version
+
+**v1.3.2** — Run section split into **A · new run** and **B · continue a run**. Loading a status no longer starts anything: it shows a summary (questions, answers per bot, how many are open, what continue will ask) and **② continue** starts it. "Question count" applies to every continued run. "⇣ status" is now "⇣ save status".
 
 **v1.3.1** — "⇡ restore status" with a question file chosen adds the questions the status lacks, then continues with "Question count" per session. This carries runs from 1.2.x, which held only one day's questions, into the multi-day flow.
 

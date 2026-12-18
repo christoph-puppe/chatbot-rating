@@ -314,6 +314,12 @@
       flex-wrap: wrap;
     }
 
+    .run-modes { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 12px; }
+    .run-mode { border: 1px solid oklch(0.95 0.005 280 / 0.12); border-radius: 10px; padding: 12px 14px; }
+    .run-mode-title { font-family: var(--mono, monospace); font-size: 11px; letter-spacing: .12em; text-transform: uppercase; margin-bottom: 4px; }
+    .resume-summary { margin-top: 10px; font-size: 12px; line-height: 1.5; white-space: pre-line; }
+    @media (max-width: 900px) { .run-modes { grid-template-columns: 1fr; } }
+
     /* progress phases */
     .phases {
       display: grid;
@@ -1048,7 +1054,7 @@
         <div class="field">
           <label>Question count</label>
           <input id="count" type="number" min="1" max="100" value="10">
-          <div class="hint">With a question file: how many to ask in this session. Afterwards "⇣ status"; next time "⇡ restore status" asks the next open ones.</div>
+          <div class="hint">With a question file: how many to ask in this session. Also applies when continuing a run. Afterwards "⇣ save status".</div>
         </div>
         <div class="field">
           <label>Max wait per answer (s)</label>
@@ -1112,17 +1118,33 @@
         <span class="sec-title">run</span>
         <span class="sec-aside">make sure you're logged into all 4 chatbots in this browser profile</span>
       </div>
+      <div class="run-modes">
+        <div class="run-mode">
+          <div class="run-mode-title">A · new run</div>
+          <div class="hint">Uses the question file above, or news headlines if none is chosen. Starts from zero.</div>
+          <div class="actions">
+            <button id="btn-start" class="btn">▶ start new run</button>
+          </div>
+        </div>
+        <div class="run-mode">
+          <div class="run-mode-title">B · continue a run</div>
+          <div class="hint">Load a status file; nothing starts until you press continue. Done answers are kept, the next open questions run ("Question count"). A question file chosen above adds questions the status lacks.</div>
+          <div class="actions">
+            <label id="btn-restore-status" class="btn ghost">① load status file<input type="file" id="status-file" accept=".json" hidden></label>
+            <label style="font-size:11px;color:var(--text-quiet);display:inline-flex;align-items:center;gap:5px" title="Ask error/empty cells again"><input type="checkbox" id="status-retry-transient" checked> retry errors</label>
+            <button id="btn-resume" class="btn" disabled>② ▶ continue</button>
+          </div>
+          <div id="resume-summary" class="resume-summary hidden"></div>
+        </div>
+      </div>
       <div class="actions">
-        <button id="btn-start" class="btn">▶ start benchmark</button>
         <button id="btn-stop" class="btn ghost hidden">■ stop</button>
+        <button id="btn-export-status" class="btn ghost" title="Download the run's full state at any point (no API keys) — this is what you continue from next time">⇣ save status</button>
+        <button id="btn-export-bundle" class="btn ghost hidden" title="Results for archive and evaluation">⇣ run bundle</button>
+        <label id="btn-import-bundle" class="btn ghost" title="View results of earlier runs">⇡ import bundle<input type="file" id="bundle-file" accept=".json" multiple hidden></label>
         <button id="btn-export" class="btn ghost hidden">⇣ export csv</button>
         <button id="btn-infographic" class="btn ghost hidden">⇣ export infographic</button>
         <button id="btn-export-questions" class="btn ghost hidden">⇣ questions.txt</button>
-        <button id="btn-export-bundle" class="btn ghost hidden">⇣ run bundle</button>
-        <label id="btn-import-bundle" class="btn ghost">⇡ import bundle<input type="file" id="bundle-file" accept=".json" multiple hidden></label>
-        <button id="btn-export-status" class="btn ghost" title="Download the run's full state at any point (no API keys)">⇣ status</button>
-        <label id="btn-restore-status" class="btn ghost" title="Load a status file and continue it: done cells are kept, missing ones run">⇡ restore status<input type="file" id="status-file" accept=".json" hidden></label>
-        <label style="font-size:11px;color:var(--text-quiet);display:inline-flex;align-items:center;gap:5px" title="On restore, ask error/empty cells again"><input type="checkbox" id="status-retry-transient" checked> retry errors</label>
         <button id="btn-blind-judge" class="btn ghost hidden">▶ blind judge</button>
         <button id="btn-rejudge" class="btn ghost hidden">⟳ re-judge</button>
         <button id="btn-rerun-transient" class="btn ghost hidden">⟳ re-run transient</button>

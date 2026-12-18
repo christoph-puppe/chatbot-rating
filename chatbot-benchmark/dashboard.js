@@ -1355,10 +1355,10 @@ $("btn-start").addEventListener("click", async () => {
     const withRef = fullSet.filter(q => q.reference).length;
     log("info", `question set: ${fullSet.length} questions${withRef ? `, ${withRef} with reference answers for the judges` : ""}`);
     // The run holds the whole set; "Question count" is how many of them this session asks.
-    // A later session continues via "⇣ status" / "⇡ restore status".
+    // A later session continues via "⇣ save status" and "B · continue a run".
     customQuestions = fullSet;
     sessionQuestions = Math.max(1, parseInt($("count")?.value) || 10);
-    if (sessionQuestions < fullSet.length) log("info", `this session asks ${sessionQuestions} of ${fullSet.length} questions · download "⇣ status" afterwards to continue later`);
+    if (sessionQuestions < fullSet.length) log("info", `this session asks ${sessionQuestions} of ${fullSet.length} questions · press "⇣ save status" afterwards and continue next time under "B · continue a run"`);
     state.priorResults = [];
   } else {
     state.priorResults = [];
@@ -1497,34 +1497,71 @@ $("btn-export-status").addEventListener("click", async () => {
   dlFile(`chatbot-bench-status-${snap.run.runId}-${runStamp()}.json`, JSON.stringify(snap, null, 2), "application/json");
   log("ok", `exported status · ${p.phase}/${p.state} · ${p.questions} questions · ${p.asked}/${p.cells} asked · ${p.judged} judged (no API keys)`);
 });
+// Continue a run in two steps: ① load shows what the status holds, ② continue starts it.
+function resumeSummary() {
+  const snap = state.pendingStatus; if (!snap) return;
+  const qs = snap.run?.questions || [];
+  const ask = snap.askMap || {};
+  const reps = snap.run?.config?.reps || 1;
+  const bots = ["claude", "chatgpt", "gemini", "grok"];
+  const st = a => a.status || (a.error ? "error" : (!a.answer ? "empty" : "answered"));
+  const retry = $("status-retry-transient")?.checked !== false;
+  const openCell = k => !ask[k] || (retry && ["error", "empty"].includes(st(ask[k])));
+  const open = qs.filter((_, qi) => bots.some(b => Array.from({ length: reps }, (_, r) => r).some(r => openCell(`${qi}:${b}:${r}`)))).length;
+  const counts = {}; for (const a of Object.values(ask)) counts[st(a)] = (counts[st(a)] || 0) + 1;
+  const file = $("question-file")?.files?.length && state.questionSet?.length ? state.questionSet : null;
+  const qText = q => typeof q === "string" ? q : q.question;
+  const extra = file ? file.filter(q => !qs.some(x => x.question === qText(q) || x.question.endsWith("\n\n" + qText(q)))).length : 0;
+  const n = Math.max(1, parseInt($("count")?.value) || 10);
+  const totalOpen = open + extra;
+  const byBot = bots.map(b => `${b} ${Object.entries(ask).filter(([k, a]) => k.split(":")[1] === b && st(a) === "answered").length}`).join(" · ");
+  $("resume-summary").textContent =
+    `Status ${snap.run.runId} · saved ${snap.exportedAt ? new Date(snap.exportedAt).toLocaleString() : "?"} · v${snap.extVersion || "?"}\n` +
+    `${qs.length} questions in the status${extra ? ` + ${extra} new from the question file = ${qs.length + extra}` : ""}\n` +
+    `answers: ${Object.entries(counts).map(([k, v]) => `${v} ${k}`).join(", ") || "none"} (answered per bot: ${byBot})\n` +
+    (totalOpen ? `continue asks the next ${Math.min(n, totalOpen)} of ${totalOpen} open questions${retry && (counts.error || counts.empty) ? " (error/empty answers count as open)" : ""}` : "nothing open — continue only re-judges missing judgements");
+  $("resume-summary").classList.remove("hidden");
+}
+
 $("status-file").addEventListener("change", async (e) => {
   const f = e.target.files?.[0]; e.target.value = "";
   if (!f) return;
-  if (state.running) { log("err", "stop the current run before restoring a status"); return; }
   let snap;
   try { snap = JSON.parse(await f.text()); } catch { log("err", "status file is not valid JSON"); return; }
   if (snap?.kind !== "chatbot-bench-status") { log("err", "not a status file — a run bundle goes through ⇡ import bundle"); return; }
+  state.pendingStatus = snap;
+  state.pendingStatusName = f.name;
+  $("btn-resume").disabled = false;
+  resumeSummary();
+  log("info", `status loaded (${f.name}) — check the summary, then press ② continue`);
+});
+["count", "status-retry-transient"].forEach(id => $(id)?.addEventListener("input", resumeSummary));
+$("status-retry-transient")?.addEventListener("change", resumeSummary);
+$("question-file")?.addEventListener("change", () => setTimeout(resumeSummary, 300));
+
+$("btn-resume").addEventListener("click", async () => {
+  const snap = state.pendingStatus; if (!snap) return;
+  if (state.running) { log("err", "stop the current run before continuing another"); return; }
   await saveKeys();
   const keys = { geminiKey: $("gemini-key")?.value?.trim() || "", claudeKey: $("claude-key")?.value?.trim() || "" };
-  if (!keys.geminiKey || !keys.claudeKey) { log("err", "enter both API keys before restoring a status"); return; }
+  if (!keys.geminiKey || !keys.claudeKey) { log("err", "enter both API keys before continuing a run"); return; }
   const retryTransient = $("status-retry-transient")?.checked !== false;
+  const sessionQuestions = Math.max(1, parseInt($("count")?.value) || 10);
+  const questionSet = $("question-file")?.files?.length ? state.questionSet : null;
   state.running = true;
   state.results = [];
   $("results-body").innerHTML = "";
   $("phases").classList.remove("hidden");
   $("btn-start").disabled = true;
+  $("btn-resume").disabled = true;
   setStatus("running", "running");
-  log("info", `restoring status ${snap.run.runId} (${f.name})`);
+  log("info", `continuing run ${snap.run.runId} (${state.pendingStatusName}) · next ${sessionQuestions} open questions`);
   const port = chrome.runtime.connect({ name: "dashboard" });
   state.port = port;
   port.onMessage.addListener(msg => handleBgMessage(msg));
   port.onDisconnect.addListener(() => { state.running = false; $("btn-start").disabled = false; });
-  const sessionQuestions = Math.max(1, parseInt($("count")?.value) || 10);
-  if (snap.run?.config?.sessionQuestions) log("info", `continuing: this session asks the next ${sessionQuestions} open questions ("Question count")`);
-  // A question file chosen in the field is sent along: questions the status lacks are added.
-  const questionSet = $("question-file")?.files?.length ? state.questionSet : null;
-  if (questionSet?.length) log("info", `question file chosen: questions missing from the status are added (${questionSet.length} in the file)`);
   port.postMessage({ type: "RESTORE_STATE", snapshot: snap, keys, retryTransient, sessionQuestions, questionSet });
+  state.pendingStatus = null;
 });
 
 // ===== re-run transient (empty/error, optionally refused) =====
