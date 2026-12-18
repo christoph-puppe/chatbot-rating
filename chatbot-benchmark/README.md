@@ -60,7 +60,7 @@ Instead of generating questions from news, you can upload a `.txt` or `.csv` fil
 | `dashboard.html` | **Dashboard UI** — glassmorphic dark-mode interface with aurora background, progress bars, results table, log console, answer detail modal, user rating sliders, and blind judge mode |
 | `dashboard.js` | **Dashboard logic** — port-based messaging with background worker, results rendering, CSV/infographic export, user rating persistence (`chrome.storage.local`), blind judge mode with randomized column order |
 | `questions.txt` | Sample custom questions file (cybersecurity-themed) |
-| `../question-sets/` | Ready question sets for the Custom Questions input, one question per line (e.g. `it-sicherheit-100-interviewfragen.txt`: 100 German IT-security interview questions) |
+| `../question-sets/` | Ready question sets for the Custom Questions input, plain text or JSON (e.g. `it-sicherheit-100-interviewfragen.json`: 100 German IT-security interview questions with quality-checked reference answers, v3) |
 
 ---
 
