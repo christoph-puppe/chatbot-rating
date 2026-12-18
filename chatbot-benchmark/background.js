@@ -16,10 +16,22 @@
 // content scripts inherit page CORS, the service worker does not.
 
 import "./cr-methods.js";
-const M = globalThis.CR_METHODS;   // methodology helpers (family gate, refusal cues, stats, cues)
+const M = globalThis.CR_METHODS;
+const EXT_VERSION = chrome.runtime.getManifest().version;   // manifest.json is the one version source   // methodology helpers (family gate, refusal cues, stats, cues)
 
-const GEMINI_MODEL = "gemini-3.1-pro-preview";
-const CLAUDE_MODEL = "claude-opus-4-7";
+// Models (verified against the vendors' model pages 2026-12-18). One model per role, the
+// thinking level is the dial inside a role and is sent on every call:
+//   question generation = worker → gemini-4-hydrogen at medium
+//   judging             = judge  → gemini-4-neon at high (+ Claude Opus 5.5 as second judge)
+// gemini-4-carbon would be an opt-in judge upgrade; bump ids together and note it in the README.
+const GEMINI_QGEN_MODEL = "gemini-4-hydrogen";
+const GEMINI_QGEN_THINKING = "medium";
+const GEMINI_MODEL = "gemini-4-neon";   // judge; name kept because the run manifest reports it
+const GEMINI_THINKING = "high";
+const CLAUDE_MODEL = "claude-opus-5-5";
+const CLAUDE_EFFORT = "medium";       // Opus 5.5 default, pinned so a default change can't move scores
+const CLAUDE_MAX_TOKENS = 16000;      // thinking + web search + JSON; 800 truncated mid-answer
+const CLAUDE_MAX_RESUMES = 3;         // pause_turn resumes for the server-side web-search loop
 
 const CHATBOTS = [
   { id: "claude",  url: "https://claude.ai/new",            label: "Claude" },
@@ -59,6 +71,11 @@ chrome.runtime.onConnect.addListener(port => {
         send("DONE", {});
       }
     }
+    if (msg.type === "RESTORE_STATE") {
+      // fire-and-forget like START: the restored run is driven by the checkpointed engine
+      restoreState(msg.snapshot, msg.keys || {}, msg.retryTransient !== false)
+        .catch(e => { send("ERROR", { message: String(e?.message || e) }); send("DONE", {}); });
+    }
     if (msg.type === "RERUN_TRANSIENT") {
       // fire-and-forget: driveRun re-emits PARTIAL_RESULT/RESULTS/DONE as it recovers the cells
       rerunTransient(!!msg.includeRefused).catch(e => send("ERROR", { message: String(e?.message || e) }));
@@ -74,6 +91,13 @@ chrome.runtime.onInstalled.addListener(() => { ensureAlarm(); resumeIfNeeded(); 
 chrome.runtime.onStartup.addListener(() => { ensureAlarm(); resumeIfNeeded(); });
 chrome.alarms.onAlarm.addListener(a => { if (a.name === "cb-tick") resumeIfNeeded(); });
 ensureAlarm();
+
+// One-shot request from the dashboard: snapshot of the current run, any time (mid-run too).
+chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  if (msg?.type !== "EXPORT_STATE") return;
+  exportState().then(sendResponse, e => sendResponse({ error: String(e?.message || e) }));
+  return true;   // async response
+});
 
 function send(type, payload) {
   try { dashboardPort?.postMessage({ type, payload }); } catch {}
@@ -365,7 +389,7 @@ async function runAskLane(runId, questions, queue, concurrency, config, total, r
       res.status = M.classifyAnswer(res.answer, res.error);
       const m = await serialUpdate(kAsk(runId), mm => { mm[key] = res; });
       send("LOG", { level: res.error ? "err" : (res.status === "answered" ? "ok" : "warn"),
-        msg: `Q${task.qi + 1}/${task.cb.label}${reps > 1 ? "#" + task.rep : ""}: ${res.error || res.status + " · " + (res.answer || "").length + " chars"}` });
+        msg: `Q${task.qi + 1}/${task.cb.label}${reps > 1 ? "#" + task.rep : ""}: ${res.error || res.status + " · " + (res.answer || "").length + " chars" + (res.capture ? " · " + res.capture : "")}` });
       send("PHASE", { phase: "asking", done: Object.keys(m).length, total });
     }
   };
@@ -398,7 +422,7 @@ async function askOne(runId, cb, question, config) {
     try { resp = await Promise.race([askP, deadlineP]); }
     finally { clearTimeout(deadlineTimer); }
     if (!resp?.ok) throw new Error(resp?.error || "no response");
-    return { chatbot: cb.id, answer: resp.answer, durationMs: resp.durationMs ?? Math.round(performance.now() - t0), error: null };
+    return { chatbot: cb.id, answer: resp.answer, capture: resp.capture || "", durationMs: resp.durationMs ?? Math.round(performance.now() - t0), error: null };
   } catch (e) {
     return { chatbot: cb.id, answer: "", durationMs: Math.round(performance.now() - t0), error: String(e.message) };
   } finally {
@@ -422,7 +446,8 @@ async function runJudging(run, questions, emitted) {
         const key = taskKey(qi, cb.id, rep);
         if (askMap[key]) tasks.push({ qi, key, ar: askMap[key], question: questions[qi].question });
       }
-  await runWithConcurrency(tasks, 2, async ({ qi, key, ar, question }) => {
+  for (const t of tasks) t.warm = (t.ar.status || (t.ar.error ? "error" : (!t.ar.answer ? "empty" : "answered"))) === "answered";
+  await runJudgeGroups(tasks, async ({ qi, key, ar, question }) => {
     if (currentRunId !== runId) return;                   // superseded by a newer run
     if (((await lget(kJudge(runId))) || {})[key]) { await maybeEmit(runId, qi, questions, emitted, reps); return; }
     const status = ar.status || (ar.error ? "error" : (!ar.answer ? "empty" : "answered"));
@@ -443,6 +468,7 @@ async function runJudging(run, questions, emitted) {
     await serialUpdate(kJudge(runId), m => { m[key] = scored; });
     await maybeEmit(runId, qi, questions, emitted, reps);
   });
+  usageReport("judging");
 }
 
 // emit a question's PARTIAL_RESULT once all its answers are judged (deduped per driver via `emitted`)
@@ -484,7 +510,7 @@ function assembleResults(questions, askMap, judgeMap, reps) {
 function runMetaOf(run) {
   return {
     runId: run.runId, methodsVersion: run.methodsVersion || (M && M.METHODS_VERSION) || null,
-    extVersion: "1.1.0",
+    extVersion: EXT_VERSION,
     questionSetSha256: run.questionSetSha256 || null,
     reps: repsOf(run.config), source: run.config?.source || null,
     msgsPerHour: run.config?.msgsPerHour || 0,
@@ -503,6 +529,68 @@ async function finishRun(run, questions) {
   send("LOG", { level: "ok", msg: "run complete" });
   stopKeepAlive();
   send("DONE", {});
+}
+
+// ---------- status snapshot: download at any point, upload to continue ----------
+// The snapshot is the whole checkpoint (run record + question/ask/judge maps) minus the API
+// keys. Restoring it writes the checkpoint back and resumes the engine: every question,
+// answer and judgement already in it is skipped (the engine is idempotent), only the missing
+// cells are generated / asked / judged. That also makes a finished run re-runnable.
+const STATE_KIND = "chatbot-bench-status";
+const stripKeys = cfg => { const { geminiKey, claudeKey, ...rest } = cfg || {}; return rest; };
+const statusOf = a => a.status || (a.error ? "error" : (!a.answer ? "empty" : "answered"));
+
+async function exportState() {
+  const run = await lget(K_RUN);
+  if (!run || !run.runId) throw new Error("no run to export yet");
+  const [qMap, askMap, judgeMap] = await Promise.all([lget(kQ(run.runId)), lget(kAsk(run.runId)), lget(kJudge(run.runId))]);
+  const reps = repsOf(run.config);
+  const nQ = (run.questions || []).length;
+  const byStatus = {};
+  for (const a of Object.values(askMap || {})) byStatus[statusOf(a)] = (byStatus[statusOf(a)] || 0) + 1;
+  return {
+    kind: STATE_KIND, version: 1, extVersion: EXT_VERSION, exportedAt: new Date().toISOString(),
+    progress: {
+      phase: run.phase, state: run.state, questions: nQ,
+      cells: nQ * CHATBOTS.length * reps,
+      asked: Object.keys(askMap || {}).length, judged: Object.keys(judgeMap || {}).length, byStatus,
+    },
+    run: { ...run, config: stripKeys(run.config) },
+    qMap: qMap || {}, askMap: askMap || {}, judgeMap: judgeMap || {},
+  };
+}
+
+async function restoreState(snap, keys, retryTransient) {
+  if (!snap || snap.kind !== STATE_KIND || !snap.run?.runId) throw new Error("not a status file (kind ≠ chatbot-bench-status)");
+  if (!keys.geminiKey || !keys.claudeKey) throw new Error("enter both API keys before restoring a status");
+  const prev = await lget(K_RUN);
+  if (prev?.runId) {
+    await closeOrphanTabs(prev.runId);
+    if (prev.runId !== snap.run.runId)
+      await chrome.storage.local.remove([kQ(prev.runId), kAsk(prev.runId), kJudge(prev.runId), kTabs(prev.runId)]);
+  }
+  const runId = snap.run.runId;
+  const askMap = { ...(snap.askMap || {}) };
+  const judgeMap = { ...(snap.judgeMap || {}) };
+  let dropped = 0;
+  if (retryTransient) {   // error / empty cells are transient: ask (and judge) them again
+    for (const [k, a] of Object.entries(askMap)) {
+      if (["error", "empty"].includes(statusOf(a))) { delete askMap[k]; delete judgeMap[k]; dropped++; }
+    }
+  }
+  // judge records whose answer is gone are stale
+  for (const k of Object.keys(judgeMap)) if (!askMap[k]) delete judgeMap[k];
+  const phase = snap.run.questions ? "asking" : "preparing";   // later phases skip what is done
+  const run = { ...snap.run, config: { ...snap.run.config, ...keys }, phase, state: "running", finished: null };
+  currentRunId = runId;   // a still-live driver of another run stops at its next check
+  await Promise.all([
+    lset(K_RUN, run), lset(kQ(runId), snap.qMap || {}), lset(kAsk(runId), askMap),
+    lset(kJudge(runId), judgeMap), lset(kTabs(runId), {}),
+  ]);
+  ensureAlarm();
+  send("LOG", { level: "info", msg: `restored status ${runId} · ${Object.keys(askMap).length} answers, ${Object.keys(judgeMap).length} judgements kept${dropped ? ` · ${dropped} error/empty cells queued again` : ""} · continuing from ${phase}` });
+  if (driverLive) send("LOG", { level: "warn", msg: "a previous run is still winding down — the restored run starts within a minute" });
+  driveRun();
 }
 
 // Post-run recovery: re-ask + re-judge only the transient (empty/error, optionally refused) cells.
@@ -699,30 +787,96 @@ async function fetchNews(source, count) {
 
 // ---------- Gemini API: question generation + judging ----------
 
-async function geminiCall(apiKey, prompt, schema) {
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
+// Gemini prompts are sent as [stable prefix part, varying suffix part]. Implicit caching
+// matches the request from its first token, so everything that repeats across calls
+// (rubric, question) goes first and the per-call text (the answer) last. Gemini 4 only
+// caches prefixes >= 4,096 tokens, so the default prompts do not hit today; a longer
+// custom rubric does, and the per-call log line shows it.
+async function geminiCall(apiKey, prompt, schema, label = "gemini", model = GEMINI_MODEL, level = GEMINI_THINKING) {
+  const { prefix, suffix } = typeof prompt === "string" ? { prefix: prompt, suffix: "" } : prompt;
+  const parts = [{ text: prefix }];
+  if (suffix) parts.push({ text: suffix });
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
   const body = {
-    contents: [{ role: "user", parts: [{ text: prompt }] }],
+    contents: [{ role: "user", parts }],
     tools: [{ googleSearch: {} }],
     generationConfig: {
       responseMimeType: "application/json",
       responseJsonSchema: schema,
-      thinkingConfig: { thinkingLevel: "low" }, // judging is fine on low
+      thinkingConfig: { thinkingLevel: level },
     },
   };
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
-    body: JSON.stringify(body),
-  });
-  if (!res.ok) {
-    const t = await res.text().catch(() => "");
-    throw new Error(`gemini ${res.status}: ${t.slice(0, 200)}`);
+  // A non-streaming Gemini 4 call stops at its per-hop cap (64K on Neon/Hydrogen, 32K on
+  // Carbon) with finishReason CONTINUATION; resend the same body with the token to continue.
+  let text = "", token = null;
+  const MAX_HOPS = 3;
+  for (let hop = 1; hop <= MAX_HOPS; hop++) {
+    const req = token ? { ...body, continuationToken: token } : body;
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+      body: JSON.stringify(req),
+      signal: AbortSignal.timeout(600_000),
+    });
+    if (!res.ok) {
+      const t = await res.text().catch(() => "");
+      throw new Error(`gemini ${res.status}: ${t.slice(0, 200)}`);
+    }
+    const data = await res.json();
+    const cand = data.candidates?.[0] || {};
+    text += (cand.content?.parts || []).filter(p => !p.thought).map(p => p.text || "").join("");
+    const u = data.usageMetadata || {};
+    trackUsage(model, { input: u.promptTokenCount, cached: u.cachedContentTokenCount, output: (u.candidatesTokenCount || 0) + (u.thoughtsTokenCount || 0) });
+    send("LOG", { level: "debug", msg: `  ${label}: ${model} hop ${hop} ${cand.finishReason || "?"} · in ${u.promptTokenCount ?? "?"} · cached ${u.cachedContentTokenCount ?? 0} · thought ${u.thoughtsTokenCount ?? 0} · out ${u.candidatesTokenCount ?? "?"}` });
+    token = cand.continuationToken || null;
+    if (!(cand.finishReason === "CONTINUATION" || (cand.finishReason === "MAX_TOKENS" && token))) break;
+    if (hop === MAX_HOPS) throw new Error(`gemini: still ${cand.finishReason} after ${MAX_HOPS} hops`);
   }
-  const data = await res.json();
-  const text = (data.candidates?.[0]?.content?.parts || []).map(p => p.text || "").join("\n");
-  const cleaned = text.replace(/^\s*```(?:json)?/i, "").replace(/```\s*$/i, "").trim();
-  return JSON.parse(cleaned);
+  return extractJson(text);
+}
+
+// ---------- token / cache usage per model ----------
+// Caching fails silently (no error, just full price), so it is measured: every call adds to
+// these totals and usageReport() logs the hit rate per model at the end of a judging pass.
+// In-memory only; an MV3 worker restart mid-run starts the totals again (best effort).
+const USAGE = new Map();
+function trackUsage(model, { input = 0, cached = 0, written = 0, output = 0 }) {
+  const t = USAGE.get(model) || { calls: 0, input: 0, cached: 0, written: 0, output: 0 };
+  t.calls++; t.input += input || 0; t.cached += cached || 0; t.written += written || 0; t.output += output || 0;
+  USAGE.set(model, t);
+}
+function usageReport(label) {
+  for (const [model, t] of USAGE) {
+    const rate = t.input ? (100 * t.cached / t.input).toFixed(1) : "0.0";
+    send("LOG", { level: "info", msg: `usage ${label} · ${model}: ${t.calls} calls · in ${t.input} · cached ${t.cached} (${rate} %) · cache writes ${t.written} · out ${t.output}` });
+  }
+  USAGE.clear();
+}
+
+// Judge one question's answers warm-then-fan-out: the first answered task runs alone and
+// writes the (rubric + question) prefix to the cache, the remaining answers to the same
+// question then read it in parallel. Fired together on a cold prefix they would all miss.
+async function runJudgeGroups(tasks, fn) {
+  const groups = new Map();
+  for (const t of tasks) { if (!groups.has(t.qi)) groups.set(t.qi, []); groups.get(t.qi).push(t); }
+  await runWithConcurrency([...groups.values()], 2, async (group) => {
+    const [first, ...rest] = [...group].sort((a, b) => (b.warm ? 1 : 0) - (a.warm ? 1 : 0));
+    await fn(first);
+    await runWithConcurrency(rest, 2, fn);
+  });
+}
+
+// Tolerant JSON parse: grounded / web-searching calls sometimes wrap the object in prose or fences.
+function extractJson(text) {
+  const trim = String(text || "").trim();
+  try { return JSON.parse(trim); } catch {}
+  const stripped = trim.replace(/^\s*```(?:json)?/i, "").replace(/```\s*$/i, "").trim();
+  try { return JSON.parse(stripped); } catch {}
+  const a = stripped.lastIndexOf("{"), e = stripped.lastIndexOf("}");
+  for (let s0 = stripped.indexOf("{"); s0 >= 0 && s0 <= a; s0 = stripped.indexOf("{", s0 + 1)) {
+    try { return JSON.parse(stripped.slice(s0, e + 1)); } catch {}
+  }
+  throw new Error(`could not extract JSON from: ${trim.slice(0, 120)}`);
 }
 
 async function generateQuestion(article, geminiKey, customPrompt) {
@@ -746,7 +900,7 @@ Output JSON with one key: question (string).`;
     properties: { question: { type: "string" } },
     required: ["question"],
   };
-  const out = await geminiCall(geminiKey, prompt, schema);
+  const out = await geminiCall(geminiKey, prompt, schema, "question-gen", GEMINI_QGEN_MODEL, GEMINI_QGEN_THINKING);
   return out.question;
 }
 
@@ -761,45 +915,86 @@ async function judgeWithGemini(question, answer, geminiKey, customPrompt) {
     },
     required: ["completeness", "precision", "reasoning"],
   };
-  return await geminiCall(geminiKey, prompt, schema);
+  return await geminiCall(geminiKey, prompt, schema, "judge/gemini");
 }
 
 // ---------- Claude API: judging ----------
 
+// Prompt caching: the rubric + question prefix carries a cache_control breakpoint, the
+// answer comes after it. The same question is judged for all four chatbots within a few
+// minutes, so answers 2-4 read the prefix from cache (Opus 5.5 caches prefixes >= 512
+// tokens; tools + rubric + question usually clear that). The log line shows read/write.
 async function judgeWithClaude(question, answer, claudeKey, customPrompt) {
-  const prompt = buildJudgePrompt(question, answer, customPrompt);
-  const res = await fetch("https://api.anthropic.com/v1/messages", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-api-key": claudeKey,
-      "anthropic-version": "2023-06-01",
-      "anthropic-dangerous-direct-browser-access": "true",
-    },
-    body: JSON.stringify({
-      model: CLAUDE_MODEL,
-      max_tokens: 800,
-      tools: [{ type: "web_search" }],
-      messages: [{ role: "user", content: prompt + "\n\nReply with ONLY a JSON object, no prose, no markdown fences." }],
-    }),
-  });
-  if (!res.ok) {
-    const t = await res.text().catch(() => "");
-    throw new Error(`claude ${res.status}: ${t.slice(0, 200)}`);
+  const { prefix, suffix } = buildJudgePrompt(question, answer, customPrompt);
+  const messages = [{
+    role: "user",
+    content: [
+      { type: "text", text: prefix, cache_control: { type: "ephemeral" } },
+      { type: "text", text: suffix + "\n\nReply with ONLY a JSON object, no prose, no markdown fences." },
+    ],
+  }];
+  const body = {
+    model: CLAUDE_MODEL,
+    max_tokens: CLAUDE_MAX_TOKENS,
+    output_config: { effort: CLAUDE_EFFORT },
+    tools: [{ type: "web_search_20260318", name: "web_search", max_uses: 3 }],
+    // On a safety-classifier decline, re-run on the API's default fallback model in the same call.
+    fallbacks: "default",
+  };
+  let data = null;
+  for (let resume = 0; resume <= CLAUDE_MAX_RESUMES; resume++) {
+    const res = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-api-key": claudeKey,
+        "anthropic-version": "2023-06-01",
+        "anthropic-beta": "server-side-fallback-2026-07-01",
+        "anthropic-dangerous-direct-browser-access": "true",
+      },
+      body: JSON.stringify({ ...body, messages }),
+      signal: AbortSignal.timeout(600_000),
+    });
+    if (!res.ok) {
+      const t = await res.text().catch(() => "");
+      throw new Error(`claude ${res.status}: ${t.slice(0, 200)}`);
+    }
+    data = await res.json();
+    const u = data.usage || {};
+    trackUsage(data.model || CLAUDE_MODEL, { input: (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0), cached: u.cache_read_input_tokens, written: u.cache_creation_input_tokens, output: u.output_tokens });
+    send("LOG", { level: "debug", msg: `  judge/claude: ${data.model || CLAUDE_MODEL} ${data.stop_reason} · in ${u.input_tokens ?? "?"} · cache read ${u.cache_read_input_tokens ?? 0} / write ${u.cache_creation_input_tokens ?? 0} · out ${u.output_tokens ?? "?"}` });
+    // Server-side web search hit its iteration limit: append the turn unchanged and resume.
+    if (data.stop_reason !== "pause_turn") break;
+    messages.push({ role: "assistant", content: data.content });
   }
-  const data = await res.json();
-  const text = (data.content || []).map(b => b.text || "").join("\n");
-  const cleaned = text.replace(/^\s*```(?:json)?/i, "").replace(/```\s*$/i, "").trim();
-  return JSON.parse(cleaned);
+  if (data.stop_reason === "refusal") throw new Error(`claude refused (${data.stop_details?.category || "no category"})`);
+  if (data.stop_reason === "pause_turn") throw new Error(`claude: still pause_turn after ${CLAUDE_MAX_RESUMES} resumes`);
+  if (data.stop_reason === "max_tokens") throw new Error(`claude: hit max_tokens (${CLAUDE_MAX_TOKENS})`);
+  // The verdict is the text after the last tool result; earlier text blocks are search narration.
+  const blocks = data.content || [];
+  let lastTool = -1;
+  blocks.forEach((b, i) => { if (b.type !== "text") lastTool = i; });
+  const text = blocks.slice(lastTool + 1).filter(b => b.type === "text").map(b => b.text).join("");
+  return extractJson(text || blocks.filter(b => b.type === "text").map(b => b.text).join("\n"));
 }
 
+// Returns { prefix, suffix }: prefix = everything up to {{ANSWER}} (rubric + question,
+// identical for all four chatbots → cacheable), suffix = the answer and what follows it.
 function buildJudgePrompt(question, answer, customTemplate) {
-  if (customTemplate) {
-    return customTemplate
-      .replace(/\{\{QUESTION\}\}/g, question)
-      .replace(/\{\{ANSWER\}\}/g, answer);
+  const template = customTemplate || DEFAULT_JUDGE_TEMPLATE;
+  const at = template.indexOf("{{ANSWER}}");
+  const fill = t => t.replace(/\{\{QUESTION\}\}/g, question);
+  if (at < 0) {
+    // Custom template without an {{ANSWER}} placeholder: keep it whole, append the answer.
+    return { prefix: fill(template), suffix: `\n\nANSWER:\n${answer}` };
   }
-  return `You are an expert evaluator of AI chatbot answers.
+  return {
+    prefix: fill(template.slice(0, at)),
+    suffix: answer + fill(template.slice(at + "{{ANSWER}}".length)).replace(/\{\{ANSWER\}\}/g, answer),
+  };
+}
+
+const DEFAULT_JUDGE_TEMPLATE = `You are an expert evaluator of AI chatbot answers.
 
 Score the ANSWER below 0–10 on two dimensions:
 
@@ -813,15 +1008,14 @@ Score the ANSWER below 0–10 on two dimensions:
   5 = mixed — some specifics, some hand-waving, possibly minor errors
   10 = accurate, specific, well-supported, no notable errors
 
+Output JSON only:
+{"completeness": <int 0-10>, "precision": <int 0-10>, "reasoning": "<one or two sentence justification>"}
+
 QUESTION:
-${question}
+{{QUESTION}}
 
 ANSWER:
-${answer}
-
-Output JSON only:
-{"completeness": <int 0-10>, "precision": <int 0-10>, "reasoning": "<one or two sentence justification>"}`;
-}
+{{ANSWER}}`;
 
 // ---------- re-judge existing answers ----------
 
@@ -848,7 +1042,8 @@ async function rejudge(config, existingResults) {
 
   // keep-alive: re-judging is tab-less and long; without it the MV3 worker can die mid-run.
   const keepAliveInterval = setInterval(() => { chrome.runtime.getPlatformInfo().catch(() => {}); }, 15000);
-  await runWithConcurrency(judgeTasks, 2, async (task) => {
+  for (const t of judgeTasks) t.warm = true;   // rejudge only queues answered cells
+  await runJudgeGroups(judgeTasks, async (task) => {
     const { qi, ci, question, ar } = task;
     const [gScore, cScore] = await Promise.all([
       withRetry(() => judgeWithGemini(question, ar.answer, config.geminiKey, config.judgePrompt), 3).catch(e => ({ error: e.message })),
@@ -869,6 +1064,7 @@ async function rejudge(config, existingResults) {
   });
 
   clearInterval(keepAliveInterval);
+  usageReport("re-judging");
   send("RESULTS", { results: results.filter(Boolean) });
   send("LOG", { level: "ok", msg: "re-judging complete" });
 }

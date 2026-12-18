@@ -15,8 +15,11 @@ const state = {
   blindMapping: [],     // shuffled array of chatbot names
 };
 
+const EXT_VERSION = chrome.runtime.getManifest().version;   // manifest.json is the one version source
+
 // Default judge prompt template — editable in the UI textarea.
-// {{QUESTION}} and {{ANSWER}} are replaced at judge time.
+// {{QUESTION}} and {{ANSWER}} are replaced at judge time. Keep {{ANSWER}} last: everything
+// before it (rubric + question) is the cached prefix shared by all four chatbots' answers.
 const DEFAULT_JUDGE_PROMPT = `You are an expert evaluator of AI chatbot answers.
 
 Score the ANSWER below 0–10 on two dimensions:
@@ -31,14 +34,14 @@ Score the ANSWER below 0–10 on two dimensions:
   5 = mixed — some specifics, some hand-waving, possibly minor errors
   10 = accurate, specific, well-supported, no notable errors
 
+Output JSON only:
+{"completeness": <int 0-10>, "precision": <int 0-10>, "reasoning": "<one or two sentence justification>"}
+
 QUESTION:
 {{QUESTION}}
 
 ANSWER:
-{{ANSWER}}
-
-Output JSON only:
-{"completeness": <int 0-10>, "precision": <int 0-10>, "reasoning": "<one or two sentence justification>"}`;
+{{ANSWER}}`;
 
 const DEFAULT_QUESTION_PROMPT = `You are generating benchmark questions for testing AI chatbots on tech news comprehension.
 
@@ -115,6 +118,8 @@ $("claude-key").addEventListener("change", saveKeys);
 loadKeys();
 loadUserRatings();
 $('judge-prompt').value = DEFAULT_JUDGE_PROMPT;
+$('ext-version').textContent = 'v' + EXT_VERSION;
+log('info', `Chatbot Product Benchmark v${EXT_VERSION}`);
 $('question-prompt').value = DEFAULT_QUESTION_PROMPT;
 $('system-message').value = DEFAULT_SYSTEM_MESSAGE;
 
@@ -441,7 +446,7 @@ function openModal(question, chatbot, ans) {
     <div style="font-size:16px;margin-bottom:12px;color:var(--text-primary)">
       <b>Avg Completeness:</b> ${avgComp}/10 &nbsp;·&nbsp; <b>Avg Precision:</b> ${avgPrec}/10
     </div>
-    ${fmtJ(g, "Gemini 3.1 Pro", "gemini")}<br><br>${fmtJ(c, "Claude Opus 4.7", "claude")}`;
+    ${fmtJ(g, "Gemini 4 Neon", "gemini")}<br><br>${fmtJ(c, "Claude Opus 5.5", "claude")}`;
 
   // populate user-rating fields
   const existing = state.userRatings[k];
@@ -1116,7 +1121,7 @@ footer a { color: var(--accent); text-decoration: none; }
 <header class="hero">
   <div class="kicker hero-kicker">◐ &nbsp; CONSUMER CHATBOT PRODUCT BENCHMARK</div>
   <h1>${data.questionCount} questions, 4 chatbots,<br><span class="accent">one ranking.</span></h1>
-  <p class="lede">Real questions sourced from <em>${data.source}</em>, sent through the consumer chat UIs of Claude, ChatGPT, Gemini and Grok. Answers judged by Gemini 3.1 Pro and Claude Opus 4.7 — with optional human override.</p>
+  <p class="lede">Real questions sourced from <em>${data.source}</em>, sent through the consumer chat UIs of Claude, ChatGPT, Gemini and Grok. Answers judged by Gemini 4 Neon and Claude Opus 5.5 — with optional human override.</p>
   <div class="meta-row">
     <div class="meta-item"><div class="meta-label">run date</div><div class="meta-val">${data.runDate}</div></div>
     <div class="meta-item"><div class="meta-label">questions</div><div class="meta-val">${data.questionCount}</div></div>
@@ -1172,10 +1177,10 @@ footer a { color: var(--accent); text-decoration: none; }
 </section>
 
 <footer>
-  <p><strong>Method.</strong> Each question was generated from a Hacker News headline by Gemini 3.1 Pro, then sent through the actual consumer chat interfaces — not the API — to capture real product behaviour (system prompts, tools, web search). Each answer was classified answered / refused / empty / error; only answered responses were scored 0–10 on completeness and precision by two independent LLM judges (Gemini 3.1 Pro, Claude Opus 4.7). The <strong>clean</strong> score shown here excludes any judge from the same model family as the product it scores — Gemini does not grade Gemini, Claude does not grade Claude — avoiding self-judging circularity; the raw two-judge average and per-product refusal counts are recorded alongside. Ranges are 95% bootstrap confidence intervals. A human rating, when present, overrides both.</p>
+  <p><strong>Method.</strong> Each question was generated from a Hacker News headline by Gemini 4 Hydrogen, then sent through the actual consumer chat interfaces — not the API — to capture real product behaviour (system prompts, tools, web search). Each answer was classified answered / refused / empty / error; only answered responses were scored 0–10 on completeness and precision by two independent LLM judges (Gemini 4 Neon, Claude Opus 5.5). The <strong>clean</strong> score shown here excludes any judge from the same model family as the product it scores — Gemini does not grade Gemini, Claude does not grade Claude — avoiding self-judging circularity; the raw two-judge average and per-product refusal counts are recorded alongside. Ranges are 95% bootstrap confidence intervals. A human rating, when present, overrides both.</p>
   <p><strong>Caveats.</strong> N=${data.questionCount} is too small for strong statistical claims; consider this a directional snapshot. Speed includes streaming time, not just first-token latency. Quality scores reflect tech-news comprehension specifically, not coding, math, or other capability dimensions.</p>
   <div class="footer-stamp">run ${data.manifest?.runId || "—"} · methods ${data.manifest?.methodsVersion || "—"} · question-set ${(data.manifest?.questionSetSha256 || "").slice(0, 12) || "—"} · reps ${data.manifest?.reps || 1} · judge policy ${data.manifest?.judgeConflictPolicy || "—"}</div>
-  <div class="footer-stamp">Generated by <a href="#">Chatbot Product Benchmark v1.1.0</a> · ${new Date().toLocaleString()}</div>
+  <div class="footer-stamp">Generated by <a href="#">Chatbot Product Benchmark v${EXT_VERSION}</a> · ${new Date().toLocaleString()}</div>
 </footer>
 
 </div>
@@ -1201,14 +1206,14 @@ function buildRunManifest() {
   const m = state.runMeta || {};
   return {
     formatVersion: 1, tool: "chatbot-rating",
-    extVersion: m.extVersion || "1.1.0",
+    extVersion: m.extVersion || EXT_VERSION,
     methodsVersion: (M && M.METHODS_VERSION) || m.methodsVersion || null,
     runId: m.runId || null, runDate: new Date().toISOString(),
     source: m.source || $("source")?.value || null,
     questionCount: state.results.filter(Boolean).length,
     reps: m.reps || (parseInt($("reps")?.value) || 1),
     msgsPerHour: m.msgsPerHour || 0,
-    judgeModels: { gemini: "gemini-3.1-pro-preview", claude: "claude-opus-4-7" },
+    judgeModels: { gemini: "gemini-4-neon", claude: "claude-opus-5-5" },
     judgeConflictPolicy: m.judgeConflictPolicy || "cross-family-clean+raw",
     questionSetSha256: m.questionSetSha256 || null,
     productConfig: m.productConfig || state.productConfig || null,
@@ -1405,6 +1410,39 @@ $("btn-rejudge").addEventListener("click", async () => {
     $("btn-rejudge").disabled = false;
   });
   port.postMessage({ type: "REJUDGE", config, results: state.results });
+});
+
+// ===== status download / restore (works mid-run; restore continues where the file left off) =====
+$("btn-export-status").addEventListener("click", async () => {
+  const snap = await chrome.runtime.sendMessage({ type: "EXPORT_STATE" });
+  if (!snap || snap.error) { log("err", "status export failed: " + (snap?.error || "no response")); return; }
+  const p = snap.progress;
+  dlFile(`chatbot-bench-status-${snap.run.runId}-${runStamp()}.json`, JSON.stringify(snap, null, 2), "application/json");
+  log("ok", `exported status · ${p.phase}/${p.state} · ${p.questions} questions · ${p.asked}/${p.cells} asked · ${p.judged} judged (no API keys)`);
+});
+$("status-file").addEventListener("change", async (e) => {
+  const f = e.target.files?.[0]; e.target.value = "";
+  if (!f) return;
+  if (state.running) { log("err", "stop the current run before restoring a status"); return; }
+  let snap;
+  try { snap = JSON.parse(await f.text()); } catch { log("err", "status file is not valid JSON"); return; }
+  if (snap?.kind !== "chatbot-bench-status") { log("err", "not a status file — a run bundle goes through ⇡ import bundle"); return; }
+  await saveKeys();
+  const keys = { geminiKey: $("gemini-key")?.value?.trim() || "", claudeKey: $("claude-key")?.value?.trim() || "" };
+  if (!keys.geminiKey || !keys.claudeKey) { log("err", "enter both API keys before restoring a status"); return; }
+  const retryTransient = $("status-retry-transient")?.checked !== false;
+  state.running = true;
+  state.results = [];
+  $("results-body").innerHTML = "";
+  $("phases").classList.remove("hidden");
+  $("btn-start").disabled = true;
+  setStatus("running", "running");
+  log("info", `restoring status ${snap.run.runId} (${f.name})`);
+  const port = chrome.runtime.connect({ name: "dashboard" });
+  state.port = port;
+  port.onMessage.addListener(msg => handleBgMessage(msg));
+  port.onDisconnect.addListener(() => { state.running = false; $("btn-start").disabled = false; });
+  port.postMessage({ type: "RESTORE_STATE", snapshot: snap, keys, retryTransient });
 });
 
 // ===== re-run transient (empty/error, optionally refused) =====
