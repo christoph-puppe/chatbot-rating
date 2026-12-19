@@ -134,6 +134,8 @@ html { scroll-behavior: smooth; }
     <section class="section" id="c-quality"><h2>Qualität · sauberer Score 0–10 auf gemeinsamen Fragen</h2><div id="scores"></div>
       <p class="small" style="margin-top:10px">Score ohne Judge aus derselben Modellfamilie. Δ ist die gepaarte Differenz zum Bezugslauf über dieselben Fragen, in Klammern das 95-%-Bootstrap-Intervall. Schließt das Intervall die Null ein, ist der Unterschied mit diesen Fragen nicht belegt.</p></section>
     <section class="section"><h2>Antwortzeit und Antwortlänge · Median</h2><div id="cost"></div></section>
+    <section class="section"><h2>Slop · Füllanteil, getrennt vom Score</h2><div id="slop"></div>
+      <p class="small" style="margin-top:10px">Große Zahl: Slop 0–10 laut den sauberen Judges (0 = jeder Satz trägt Information, 10 = überwiegend Füllstoff). Klein: Treffer einer festen Liste typischer KI-Floskeln pro 1000 Zeichen. Niedriger ist besser. „–“ heißt, der Lauf wurde vor v1.4.10 bewertet; „Re-judge“ im Dashboard holt den Wert nach.</p></section>
     <section class="section" id="c-jumps"><h2>Fragen mit großen Sprüngen</h2><div id="jumps"></div></section>
     <section class="section" id="c-summary"><h2>Zusammenfassung (optional)</h2>
       <p>Claude Opus 5.5 schreibt aus den Zahlen dieser Seite eine Zusammenfassung im Stil des Summary-Prompts aus dem Dashboard. Der Schlüssel bleibt im Speicher dieser Seite.</p>

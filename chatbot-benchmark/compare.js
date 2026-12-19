@@ -61,7 +61,8 @@ function cell(run, q, bot) {
   const scored = as.filter(a => statusOf(a) === "answered").map(a => ({ a, v: mean(clean.map(j => avgScore(a.scores?.[j])).filter(x => x !== null)) })).filter(x => x.v !== null);
   if (!scored.length) return null;
   const parts = k => mean(scored.flatMap(x => clean.map(j => x.a.scores?.[j]?.[k]).filter(v => typeof v === "number")));
-  return { score: mean(scored.map(x => x.v)), comp: parts("completeness"), prec: parts("precision"), ms: mean(scored.map(x => x.a.durationMs).filter(Number.isFinite)), len: mean(scored.map(x => (x.a.answer || "").length)), answer: scored[0].a.answer || "" };
+  return { score: mean(scored.map(x => x.v)), comp: parts("completeness"), prec: parts("precision"), slop: parts("slop"),
+    slopPh: mean(scored.map(x => M.slopPhrases(x.a.answer || "").per1k).filter(v => v != null)), ms: mean(scored.map(x => x.a.durationMs).filter(Number.isFinite)), len: mean(scored.map(x => (x.a.answer || "").length)), answer: scored[0].a.answer || "" };
 }
 
 const modelLabel = m => {
@@ -109,6 +110,7 @@ function analyse() {
       }
       return { run: r, mean: sum?.estimate ?? null, ci: sum?.ci95 ?? null, delta,
         comp: mean(cells.map(c => c.comp).filter(v => v != null)), prec: mean(cells.map(c => c.prec).filter(v => v != null)),
+        slop: mean(cells.map(c => c.slop).filter(v => v != null)), slopPh: mean(cells.map(c => c.slopPh).filter(v => v != null)),
         hi: scores.length ? scores.filter(v => v >= 8).length / scores.length : null,
         ms: median(cells.map(c => c.ms).filter(Number.isFinite)), len: median(cells.map(c => c.len)) };
     });
@@ -166,6 +168,10 @@ function render() {
   $("cost").innerHTML = `<table><thead><tr><th>Chatbot</th>${runs.map(r => `<th>${esc(r.label)}</th>`).join("")}</tr></thead><tbody>${
     BOTS.map(bot => `<tr><td class="bot">${LABEL[bot]}</td>${A.per[bot].byRun.map(x => `<td><span class="num">${x.ms != null ? (x.ms / 1000).toFixed(1) + " s" : "–"}</span> <span class="small">${x.len != null ? Math.round(x.len).toLocaleString("de-DE") + " Zeichen" : ""}</span></td>`).join("")}</tr>`).join("")}</tbody></table>`;
 
+  // slop (separate from the score; lower is better)
+  $("slop").innerHTML = `<table><thead><tr><th>Chatbot</th>${runs.map(r => `<th>${esc(r.label)}</th>`).join("")}</tr></thead><tbody>${
+    BOTS.map(bot => `<tr><td class="bot">${LABEL[bot]}</td>${A.per[bot].byRun.map(x => `<td><span class="num">${x.slop != null ? x.slop.toFixed(1).replace(".", ",") : "–"}</span> <span class="small">${x.slopPh != null ? x.slopPh.toFixed(1).replace(".", ",") + " Floskeln/1000 Zeichen" : ""}</span></td>`).join("")}</tr>`).join("")}</tbody></table>`;
+
   // jumps
   const th = +$("jump").value;
   const items = [];
@@ -192,7 +198,9 @@ function facts() {
     vergleichbarkeit: checks().map(s => s.replace(/<[^>]+>/g, "")),
     ergebnis: Object.fromEntries(BOTS.map(b => [LABEL[b], { gemeinsameFragen: A.per[b].common.length, ausgeschlossen: A.per[b].excluded,
       laeufe: A.per[b].byRun.map(x => ({ lauf: x.run.label, score: x.mean, ci95: x.ci, deltaZumBezug: x.delta?.estimate ?? null, deltaCi95: x.delta?.ci95 ?? null,
-        medianSekunden: x.ms != null ? +(x.ms / 1000).toFixed(1) : null, medianZeichen: x.len != null ? Math.round(x.len) : null })) }])),
+        medianSekunden: x.ms != null ? +(x.ms / 1000).toFixed(1) : null, medianZeichen: x.len != null ? Math.round(x.len) : null,
+        slopJudges: x.slop != null ? +x.slop.toFixed(2) : null, slopPhrasenPro1000Zeichen: x.slopPh != null ? +x.slopPh.toFixed(2) : null })) }])),
+    slopErklaerung: "Slop ist getrennt vom Score: slopJudges = Füllanteil 0 bis 10 laut den sauberen Judges, slopPhrasenPro1000Zeichen = Treffer typischer KI-Floskeln. Niedriger ist besser. null = in diesem Lauf nicht erhoben (vor v1.4.10 bewertet).",
   };
 }
 async function stylePrompt() {

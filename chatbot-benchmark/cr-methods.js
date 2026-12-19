@@ -12,7 +12,7 @@
 (function (root) {
   "use strict";
 
-  const VERSION = "1.1.0";
+  const VERSION = "1.2.0";
   const METHODS_VERSION = "CR-M1";
 
   // ---------------------------------------------------------------- judge-family registry
@@ -176,6 +176,44 @@
     return Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, "0")).join("");
   }
 
+  // ---------------------------------------------------------------- slop phrases (deterministic)
+  // Second, rule-based half of the slop factor next to the judges' SLOP score: hits of typical
+  // AI boilerplate / filler phrases (EN + DE) per 1000 characters of answer. Computed from the
+  // answer text at display time, so old status files get it too. Not part of the quality score.
+  const SLOP_PHRASES = [
+    // openers and closers
+    /\bgreat question\b/gi, /\b(?:certainly|absolutely|of course)!/gi, /\bI(?:'d| would) be (?:happy|glad) to\b/gi,
+    /\bI hope (?:this|that) helps\b/gi, /\b(?:let me know|feel free to (?:ask|reach out))\b/gi,
+    /\bif you have any (?:other|further|more) questions\b/gi, /\bhappy to help\b/gi,
+    // hedges and signposting
+    /\bit(?:'s| is) (?:important|worth|crucial|essential) to (?:note|mention|remember|consider)\b/gi,
+    /\bit(?:'s| is) worth (?:noting|mentioning)\b/gi, /\bkeep in mind\b/gi,
+    /\b(?:in conclusion|in summary|to summarize|overall,|ultimately,)/gi,
+    /\b(?:let(?:'s| us) (?:dive|break (?:this|it) down|explore))\b/gi,
+    // buzzwords
+    /\bdelve\b/gi, /\btapestry\b/gi, /\btestament to\b/gi, /\bnavigat(?:e|ing) the (?:complexities|landscape)\b/gi,
+    /\bin today's (?:fast-paced|digital|ever-changing|rapidly evolving)\b/gi, /\bever-(?:evolving|changing)\b/gi,
+    /\b(?:game[- ]changer|seamless(?:ly)?|cutting-edge|unlock(?:s|ing)? the (?:power|potential))\b/gi,
+    /\bplays? a (?:crucial|pivotal|vital|key) role\b/gi, /\bin the realm of\b/gi, /\bembark on\b/gi,
+    // German
+    /\bgute Frage\b/gi, /\bich hoffe,? (?:das|dies) hilft\b/gi, /\blass(?:en Sie)? (?:mich|mir) wissen\b/gi,
+    /\bmelde dich gern\b/gi, /\bes ist (?:wichtig|erwähnenswert|entscheidend),? (?:zu )?(?:beachten|erwähnen)\b/gi,
+    /\b(?:zusammenfassend|abschließend) (?:lässt sich sagen|kann man sagen)\b/gi,
+    /\btauchen wir (?:tiefer )?ein\b/gi, /\bin der heutigen (?:schnelllebigen|digitalen)\b/gi,
+    /\bspielt eine (?:entscheidende|zentrale|wichtige) Rolle\b/gi, /\bnahtlos\b/gi,
+  ];
+  // { hits, per1k, top: ["phrase ×n", ...] } — per1k is null for an empty answer.
+  function slopPhrases(text) {
+    const t = String(text || "");
+    const counts = {};
+    let hits = 0;
+    for (const re of SLOP_PHRASES) {
+      for (const m of t.matchAll(re)) { const k = m[0].toLowerCase(); counts[k] = (counts[k] || 0) + 1; hits++; }
+    }
+    const top = Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([k, n]) => n > 1 ? `${k} ×${n}` : k);
+    return { hits, per1k: t.length ? +(hits * 1000 / t.length).toFixed(2) : null, top };
+  }
+
   // ---------------------------------------------------------------- export guard
   const API = {
     VERSION, METHODS_VERSION, CI_SEED,
@@ -185,6 +223,7 @@
     RATE_LIMIT_CUES, isRateLimited,
     mulberry32, stableOffset, hashStr, round4, percentile, summarizeValues, ciSeedFor,
     sha256Hex,
+    SLOP_PHRASES, slopPhrases,
   };
   root.CR_METHODS = API;
   if (typeof module !== "undefined" && module.exports) module.exports = API;

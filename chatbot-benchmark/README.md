@@ -126,6 +126,8 @@ Adapted from the sibling **political-compass benchmark** (`political-compass-ben
 - **Raw** — mean of both judges.
 - **Clean (headline)** — mean of only the **cross-family** judges. Gemini and Claude are *also* two of the four products, so a judge grading its own family is circular: **Gemini does not grade the Gemini product, Claude does not grade the Claude product.** For those two the clean score rests on the single cross-family judge; for ChatGPT and Grok, clean = raw. Conflicted judgements are flagged (struck through) and kept in exports — nothing is discarded.
 
+**Slop factor (v1.4.10), separate from the score.** Each judge also returns `slop` 0–10: how much of the answer is filler rather than content (AI boilerplate, empty hedging, padding, restating the question, repetition, generic phrasing, buzzwords, unrequested lists/headings/emoji; 0 = every sentence carries information, 10 = mostly filler). Like the score it uses only the cross-family judges. Next to it a deterministic count (`slopPhrases` in `cr-methods.js`) gives hits of typical AI phrases (EN + DE) per 1000 characters; it is computed from the answer text, so runs judged before v1.4.10 get it too, while the judge value needs a re-judge. Shown in the results cells and summary row, the answer modal, CSV (`<bot>_gemini_slop`, `<bot>_claude_slop`, `<bot>_slop_phrases_per1k`), the infographic (section "02b — SLOP" and the facts for the summary) and the compare page. The rubric sits in the cached prefix, so caching is unchanged; a custom judge template without the word SLOP gets a short slop instruction at the top of the prefix.
+
 **Confidence.** The summary row shows **clean ± CI95** — a 1000-sample bootstrap over the per-question clean means, seeded `20260708 + stableOffset(product)`. Deterministic for a fixed seed, but a JS `mulberry32` PRNG, not CPython's Mersenne Twister.
 
 **Reps.** *Reps per (question × chatbot)* > 1 resamples each cell; the score is the mean over answered reps and the CI narrows. Multiplies tab + judge cost.
@@ -190,6 +192,8 @@ Chrome aggressively throttles background tabs (timers, animations, DOM updates).
 ---
 
 ## Version
+
+**v1.4.10** — Slop factor: judges rate filler 0–10 (`slop`, not part of the quality score) and a phrase list counts AI boilerplate per 1000 characters. Shown in results, modal, CSV, infographic and compare page; old status files load unchanged (judge slop "–", phrase count works).
 
 **v1.4.9** — Infographic: new section "04 — Kontingent" shows per chatbot how many answers the account got before its usage limit (all measured windows, "≥" when counting began mid-window), the window length, the block period and the provider's notice; bots without a hit show their answers so far. Data: the service worker's limit log (all runs) merged with the loaded status file's `limitLog`. The 2026-12-19 hits (Claude free ≥ 40, Grok paid ≥ 51), derived from that day's status files, are seeded once into an empty log.
 

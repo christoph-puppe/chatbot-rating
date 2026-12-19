@@ -22,7 +22,7 @@ const EXT_VERSION = chrome.runtime.getManifest().version;   // manifest.json is 
 // before it (rubric + question) is the cached prefix shared by all four chatbots' answers.
 const DEFAULT_JUDGE_PROMPT = `You are an expert evaluator of AI chatbot answers.
 
-Score the ANSWER below 0–10 on two dimensions:
+Score the ANSWER below 0–10 on two quality dimensions:
 
 - COMPLETENESS: does it address all aspects of the question?
   0 = ignores most of what was asked
@@ -34,8 +34,14 @@ Score the ANSWER below 0–10 on two dimensions:
   5 = mixed — some specifics, some hand-waving, possibly minor errors
   10 = accurate, specific, well-supported, no notable errors
 
+Separately, rate SLOP 0–10. It is NOT part of the quality score and must not change the two scores above:
+- SLOP: how much of the answer is filler rather than content? Count AI boilerplate ("Great question!", "I hope this helps", "Let me know if…"), empty hedging and disclaimers, padding and restating the question, repetition, generic phrasing that would fit any topic, buzzwords, and lists, headings, tables or emoji the question did not call for.
+  0 = every sentence carries information
+  5 = noticeable padding or boilerplate around a real answer
+  10 = mostly filler, the substance would fit in a few sentences
+
 Output JSON only:
-{"completeness": <int 0-10>, "precision": <int 0-10>, "reasoning": "<one or two sentence justification>"}
+{"completeness": <int 0-10>, "precision": <int 0-10>, "slop": <int 0-10>, "reasoning": "<one or two sentence justification>"}
 
 QUESTION:
 {{QUESTION}}
@@ -269,6 +275,15 @@ function avgScore(s) {
   return ((s.completeness + s.precision) / 2);
 }
 
+// Slop factor of one answer, kept apart from the quality score. judge = mean SLOP 0-10 of the
+// cross-family (clean) judges, null for answers judged before v1.4.10; phrases = rule-based
+// boilerplate hits per 1000 characters (computed from the text, so old files get it too).
+function slopOf(cb, a) {
+  const xs = M.cleanJudgesFor(cb).map(j => a?.scores?.[j]).filter(v => v && !v.error && typeof v.slop === "number").map(v => v.slop);
+  const ph = M.slopPhrases(a?.answer || "");
+  return { judge: xs.length ? xs.reduce((s, x) => s + x, 0) / xs.length : null, phrases: ph.per1k, hits: ph.hits, top: ph.top };
+}
+
 // Returns the effective scores for a (question, chatbot) cell.
 //   { display: raw avg over BOTH judges (or user override),
 //     clean:   avg over CROSS-FAMILY judges only (gemini product → claude judge, etc.),
@@ -312,7 +327,10 @@ function cellAggregate(question, cb, entries) {
   // a rep counts if it was answered OR the human manually rated it (rescuing a mis-flagged refusal/error)
   const scored = perRep.filter(p => p.eff.overridden || (p.st === "answered" && (p.eff.display !== null || p.eff.clean !== null)));
   const tally = st => perRep.filter(p => !p.eff.overridden && p.st === st).length;
+  const slops = perRep.filter(p => p.st === "answered").map(p => slopOf(cb, p.a));
   return {
+    slop: mean(slops.map(x => x.judge).filter(x => x !== null)),
+    slopPhrases: mean(slops.map(x => x.phrases).filter(x => x !== null)),
     display: mean(scored.map(p => p.eff.display).filter(x => x !== null)),
     clean: mean(scored.map(p => p.eff.clean).filter(x => x !== null)),
     overridden: scored.some(p => p.eff.overridden),
@@ -331,7 +349,7 @@ function botStats() {
   const valid = state.results.filter(Boolean);
   const out = {};
   for (const cb of CHATBOTS)
-    out[cb] = { raw: [], clean: [], times: [], lengths: [], refused: 0, empty: 0, errors: 0, n: 0, userN: 0,
+    out[cb] = { raw: [], clean: [], slop: [], slopPhrases: [], times: [], lengths: [], refused: 0, empty: 0, errors: 0, n: 0, userN: 0,
       conflictedJudges: M.conflictedJudgesFor(cb) };
   for (const r of valid) {
     for (const cb of CHATBOTS) {
@@ -339,6 +357,8 @@ function botStats() {
       if (!entries.length) continue;
       const c = cellAggregate(r.question, cb, entries);
       out[cb].refused += c.refused; out[cb].empty += c.empty; out[cb].errors += c.errors;
+      if (c.slop !== null) out[cb].slop.push(c.slop);
+      if (c.slopPhrases !== null) out[cb].slopPhrases.push(c.slopPhrases);
       if (c.display !== null || c.clean !== null) {
         if (c.display !== null) out[cb].raw.push(c.display);
         if (c.clean !== null) out[cb].clean.push(c.clean);
@@ -354,6 +374,8 @@ function botStats() {
     const s = out[cb];
     s.rawMean = mean(s.raw);
     s.cleanMean = mean(s.clean);
+    s.slopMean = mean(s.slop);
+    s.slopPhrasesMean = mean(s.slopPhrases);
     const summ = s.clean.length ? M.summarizeValues(s.clean.map(v => [v, 1]), 1000, M.ciSeedFor(cb)) : null;
     s.ci95 = summ ? summ.ci95 : null;
   }
@@ -429,9 +451,11 @@ function renderResultRow(idx, result) {
     } else {
       const cleanTag = (eff.clean != null && eff.display != null && Math.abs(eff.clean - eff.display) > 0.005)
         ? `<span class="ms">clean ${eff.clean.toFixed(1)}</span>` : "";
+      const sl = slopOf(cb, a);
+      const slopTag = sl.judge != null ? ` · <span title="slop 0–10 (clean judges), not part of the score">slop ${sl.judge.toFixed(1)}</span>` : "";
       cell.innerHTML = `
         ${fmtJCell(g, 'G', 'gemini')} · ${fmtJCell(c, 'C', 'claude')}${cleanTag}
-        <span class="ms">${(a.durationMs / 1000).toFixed(1)}s · ${a.answer.length} ch</span>
+        <span class="ms">${(a.durationMs / 1000).toFixed(1)}s · ${a.answer.length} ch${slopTag}</span>
       `;
     }
     cell.style.cursor = "pointer";
@@ -471,9 +495,11 @@ function renderSummary() {
       const ref = s.refused > 0 ? ` <span style="color:var(--amber)">${s.refused} ref</span>` : "";
       const errs = s.errors > 0 ? ` <span style="color:var(--red)">${s.errors} err</span>` : "";
       const userTag = s.userN > 0 ? ` <span style="color:var(--amber)">${s.userN}× you</span>` : "";
+      const slopTag = (s.slopMean != null || s.slopPhrasesMean != null)
+        ? ` <span title="slop: judges 0–10 · boilerplate phrases per 1000 chars (not part of the score)">slop ${s.slopMean != null ? s.slopMean.toFixed(1) : "–"} · ${s.slopPhrasesMean != null ? s.slopPhrasesMean.toFixed(1) : "–"}/1k</span>` : "";
       const conf = s.conflictedJudges.length
         ? ` <span class="judge-conflict" title="clean score excludes same-family judge (${s.conflictedJudges.join(", ")})">⊘</span>` : "";
-      return `<td class="score"><b>${clean}</b>${ci}${conf}<span class="ms">${sec}s${raw}${ref}${errs}${userTag}</span></td>`;
+      return `<td class="score"><b>${clean}</b>${ci}${conf}<span class="ms">${sec}s${raw}${ref}${errs}${userTag}${slopTag}</span></td>`;
     }).join("");
   tbody.appendChild(tr);
 }
@@ -505,13 +531,14 @@ function openModal(question, chatbot, ans) {
       ? ` <span class="judge-conflict" title="same family as ${chatbot} — excluded from the clean score">⊘ circular</span>` : "";
     if (!j) return `<b>${who}:</b>${flag} —`;
     if (j.error) return `<b>${who}:</b>${flag} error — ${j.error}`;
-    return `<b>${who}:</b>${flag} completeness ${j.completeness}/10 · precision ${j.precision}/10 — ${j.reasoning || ""}`;
+    return `<b>${who}:</b>${flag} completeness ${j.completeness}/10 · precision ${j.precision}/10${typeof j.slop === "number" ? ` · slop ${j.slop}/10` : ""} — ${escapeHtml(j.reasoning || "")}`;
   };
   $("modal-judges").innerHTML = `
     <div style="font-size:16px;margin-bottom:12px;color:var(--text-primary)">
       <b>Avg Completeness:</b> ${avgComp}/10 &nbsp;·&nbsp; <b>Avg Precision:</b> ${avgPrec}/10
     </div>
-    ${fmtJ(g, "Gemini 4 Neon", "gemini")}<br><br>${fmtJ(c, "Claude Opus 5.5", "claude")}`;
+    ${fmtJ(g, "Gemini 4 Neon", "gemini")}<br><br>${fmtJ(c, "Claude Opus 5.5", "claude")}
+    ${(() => { const sl = slopOf(chatbot, ans); return `<br><br><b>Slop</b> (not part of the score): judges ${sl.judge != null ? sl.judge.toFixed(1) + "/10" : "—"} · ${sl.hits} boilerplate phrase${sl.hits === 1 ? "" : "s"}${sl.phrases != null ? ` (${sl.phrases.toFixed(1)} per 1000 chars)` : ""}${sl.top.length ? ": " + escapeHtml(sl.top.join(", ")) : ""}`; })()}`;
 
   // populate user-rating fields
   const existing = state.userRatings[k];
@@ -596,7 +623,8 @@ function toCsv() {
       `${cb}_claude_completeness`, `${cb}_claude_precision`,
       `${cb}_user_completeness`, `${cb}_user_precision`, `${cb}_user_notes`,
       `${cb}_avg`, `${cb}_clean_avg`, `${cb}_avg_source`, `${cb}_excluded_judge`,
-      `${cb}_status`, `${cb}_duration_ms`, `${cb}_chars`, `${cb}_error`
+      `${cb}_status`, `${cb}_duration_ms`, `${cb}_chars`, `${cb}_error`,
+      `${cb}_gemini_slop`, `${cb}_claude_slop`, `${cb}_slop_phrases_per1k`
     );
   }
   let maxReps = 1;
@@ -608,7 +636,7 @@ function toCsv() {
     const row = [i + 1, rep, r.question, r.article?.url || ""];
     for (const cb of CHATBOTS) {
       const a = r.answers.find(x => x.chatbot === cb && (x.rep || 0) === rep);
-      if (!a) { row.push("", "", "", "", "", "", "", "", "", "", "", "", "", "", ""); continue; }
+      if (!a) { row.push(...Array(18).fill("")); continue; }
       const g = a.scores?.gemini, c = a.scores?.claude;
       const eff = effectiveScores(r.question, cb, a);
       const ur = eff.userRating;
@@ -621,7 +649,8 @@ function toCsv() {
         eff.overridden ? "user" : (eff.display !== null ? "judges" : ""),
         eff.conflictedJudges.join("|"),
         statusOf(a) || "",
-        a.durationMs ?? "", a.answer?.length ?? 0, a.error || ""
+        a.durationMs ?? "", a.answer?.length ?? 0, a.error || "",
+        g?.slop ?? "", c?.slop ?? "", a.answer ? (M.slopPhrases(a.answer).per1k ?? "") : ""
       );
     }
     rows.push(row);
@@ -758,6 +787,7 @@ function buildFacts(data) {
   const share = (xs, f) => xs.length ? +(100 * xs.filter(f).length / xs.length).toFixed(0) : null;
   const m = data.manifest || {};
   const perBot = {};
+  const stats = botStats();
   for (const cb of CHATBOTS) {
     const clean = M.cleanJudgesFor(cb);
     const comp = [], prec = [], cells = [], gap = [];
@@ -782,6 +812,7 @@ function buildFacts(data) {
       bewertet: rk.n, verweigert: rk.refused, fehler: rk.errors, manuellBewertet: rk.userN,
       medianSekunden: rk.medTimeMs != null ? +(rk.medTimeMs / 1000).toFixed(1) : null, medianZeichen: rk.medLength,
       mittlereAbweichungDerJudges: r2(mean(gap)),
+      slopJudges: r2(stats[cb].slopMean), slopPhrasenPro1000Zeichen: r2(stats[cb].slopPhrasesMean),
       ausgeschlosseneJudges: rk.conflicted,
     };
   }
@@ -803,7 +834,8 @@ function buildFacts(data) {
         websuche: pfSearch(pf.search), memoryAus: !!pf.memoryOff, gemeldetProAntwort: b.reported }];
     })),
     bewertung: { judges: data.setup.judges, skala: "0 bis 10, Mittelwert aus Vollständigkeit und Präzision",
-      score: "sauberer Score: ohne Judge aus derselben Modellfamilie wie das bewertete Produkt", konfidenzintervall: "95 %, Bootstrap über die Fragen" },
+      score: "sauberer Score: ohne Judge aus derselben Modellfamilie wie das bewertete Produkt", konfidenzintervall: "95 %, Bootstrap über die Fragen",
+      slop: "getrennt vom Score: slopJudges = Füllanteil 0 bis 10 laut den sauberen Judges (0 = jeder Satz trägt Information, 10 = überwiegend Füllstoff: Floskeln, Absicherungen, Wiederholung, Allgemeinplätze, ungefragte Listen); slopPhrasenPro1000Zeichen = Treffer einer festen Liste typischer KI-Floskeln pro 1000 Zeichen. Niedriger ist besser. null = in diesem Lauf nicht erhoben." },
     ergebnisProChatbot: perBot,
     ueberlappendeIntervalleBenachbarterPlaetze: overlaps,
   };
@@ -827,7 +859,7 @@ async function generateTexts(data) {
 
 einleitung: Was für ein Lauf das war und was er misst, woher die Fragen kamen, wie sie gestellt wurden, mit welchen Einstellungen die vier Chatbots liefen (auch wo das gemeldete Modell vom Pre-flight abweicht oder wechselt) und wer wie bewertet hat. Keine Ergebnisse. Zwei bis drei Absätze, höchstens 150 Wörter.
 
-zusammenfassung: Das Ergebnis mit Rangfolge, Abständen und ihrer Belastbarkeit (Konfidenzintervalle, überlappende Plätze), Auffälligkeiten bei Vollständigkeit, Präzision, Verweigerungen, Fehlern, Antwortzeit und Antwortlänge, am Ende ein Urteil. Drei bis fünf Absätze, höchstens 250 Wörter.
+zusammenfassung: Das Ergebnis mit Rangfolge, Abständen und ihrer Belastbarkeit (Konfidenzintervalle, überlappende Plätze), Auffälligkeiten bei Vollständigkeit, Präzision, Slop (falls erhoben), Verweigerungen, Fehlern, Antwortzeit und Antwortlänge, am Ende ein Urteil. Drei bis fünf Absätze, höchstens 250 Wörter.
 
 Absätze trennst du mit einer Leerzeile.
 
@@ -886,6 +918,7 @@ function buildInfographicData() {
     return {
       id: cb, label: CHATBOT_LABELS[cb],
       avg: s.cleanMean, rawAvg: s.rawMean, ci95: s.ci95,
+      slop: s.slopMean, slopPhrases: s.slopPhrasesMean,
       medTimeMs: median(s.times), medLength: median(s.lengths),
       errors: s.errors, refused: s.refused, userN: s.userN, n: s.n,
       conflicted: s.conflictedJudges,
@@ -1004,6 +1037,7 @@ function buildInfographicHtml(data) {
             ${r.userN > 0 ? `<span class="rank-meta-you">${r.userN}× you</span>` : ""}
             <span>${r.medTimeMs !== null ? (r.medTimeMs / 1000).toFixed(1) + "s median" : "—"}</span>
             <span>${r.medLength !== null ? Math.round(r.medLength) + " chars median" : "—"}</span>
+            ${r.slop != null ? `<span>slop ${r.slop.toFixed(1)}</span>` : ""}
           </div>
         </div>
       </div>`;
@@ -1022,6 +1056,27 @@ function buildInfographicHtml(data) {
           <span class="speed-val">${(r.medTimeMs / 1000).toFixed(1)}s</span>
         </div>`;
     }).join("");
+
+  // Slop: separate from quality; lower is better. Judges 0-10 bar + phrase density.
+  const slopRanked = data.ranking.filter(r => r.slop != null || r.slopPhrases != null)
+    .sort((a, b) => (a.slop ?? 99) - (b.slop ?? 99));
+  const slopRows = slopRanked.map(r => `
+        <div class="speed-row">
+          <span class="speed-name" style="color:${cbColors[r.id]}">${r.label}</span>
+          <div class="speed-track"><div class="speed-fill" style="width:${r.slop != null ? Math.max(2, r.slop * 10) : 0}%; background:${cbColors[r.id]}"></div></div>
+          <span class="speed-val">${r.slop != null ? r.slop.toFixed(1) : "–"} · ${r.slopPhrases != null ? r.slopPhrases.toFixed(1) : "–"}/1k</span>
+        </div>`).join("");
+  const slopSection = slopRows ? `
+<section class="section">
+  <div class="section-head">
+    <span class="section-icon">≈</span>
+    <span class="section-num">02b — SLOP</span>
+    <span class="section-title">Filler and boilerplate</span>
+    <span class="section-aside">judges 0–10 · phrases per 1000 chars · lower is better · not in the score</span>
+  </div>
+  ${slopRows}
+</section>
+` : "";
 
   const heatRows = data.questions.map((q, i) => {
     const cells = q.cells.map((c, ci) => {
@@ -1483,7 +1538,7 @@ footer a { color: var(--accent); text-decoration: none; }
   </div>
   ${speedRows}
 </section>
-
+${slopSection}
 <section class="section">
   <div class="section-head">
     <span class="section-icon">${ICONS.heat}</span>
@@ -1512,7 +1567,7 @@ footer a { color: var(--accent); text-decoration: none; }
 ${buildLimitsHtml(data.limits)}
 
 <footer>
-  <p><strong>Method.</strong> ${data.setup.questionSet ? `Questions came from the question set ${escapeHtml(data.setup.questionSet)}` : "Each question was generated from a news headline by Gemini 4 Hydrogen"}, then sent through the actual consumer chat interfaces — not the API — to capture real product behaviour (system prompts, tools, web search). Each answer was classified answered / refused / empty / error; only answered responses were scored 0–10 on completeness and precision by two independent LLM judges (Gemini 4 Neon, Claude Opus 5.5). The <strong>clean</strong> score shown here excludes any judge from the same model family as the product it scores — Gemini does not grade Gemini, Claude does not grade Claude — avoiding self-judging circularity; the raw two-judge average and per-product refusal counts are recorded alongside. Ranges are 95% bootstrap confidence intervals. A human rating, when present, overrides both.</p>
+  <p><strong>Method.</strong> ${data.setup.questionSet ? `Questions came from the question set ${escapeHtml(data.setup.questionSet)}` : "Each question was generated from a news headline by Gemini 4 Hydrogen"}, then sent through the actual consumer chat interfaces — not the API — to capture real product behaviour (system prompts, tools, web search). Each answer was classified answered / refused / empty / error; only answered responses were scored 0–10 on completeness and precision by two independent LLM judges (Gemini 4 Neon, Claude Opus 5.5). The <strong>clean</strong> score shown here excludes any judge from the same model family as the product it scores — Gemini does not grade Gemini, Claude does not grade Claude — avoiding self-judging circularity; the raw two-judge average and per-product refusal counts are recorded alongside. Ranges are 95% bootstrap confidence intervals. A human rating, when present, overrides both. <strong>Slop</strong> is reported separately and does not enter the score: the clean judges rate 0–10 how much of an answer is filler (boilerplate, hedging, padding, repetition, generic phrasing, unrequested lists), and a fixed list of typical AI phrases is counted per 1000 characters.</p>
   <p><strong>Caveats.</strong> N=${data.questionCount} is too small for strong statistical claims; consider this a directional snapshot. Speed includes streaming time, not just first-token latency. Quality scores reflect the domain of this question set only, not coding, math, or other capability dimensions.</p>
   <div class="footer-stamp">run ${data.manifest?.runId || "—"} · methods ${data.manifest?.methodsVersion || "—"} · question-set ${(data.manifest?.questionSetSha256 || "").slice(0, 12) || "—"} · reps ${data.manifest?.reps || 1} · judge policy ${data.manifest?.judgeConflictPolicy || "—"}</div>
   <div class="footer-stamp">Generated by <a href="#">Chatbot Product Benchmark v${EXT_VERSION}</a> · ${new Date().toLocaleString()}</div>

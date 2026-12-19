@@ -828,7 +828,7 @@ async function rerunTransient(includeRefused) {
 
 function fmtScore(s) {
   if (!s || s.error) return "?";
-  return `${s.completeness}/${s.precision}`;
+  return `${s.completeness}/${s.precision}${typeof s.slop === "number" ? ` slop ${s.slop}` : ""}`;
 }
 
 async function pingTab(tabId) {
@@ -1128,9 +1128,10 @@ async function judgeWithGemini(question, answer, geminiKey, customPrompt, refere
     properties: {
       completeness: { type: "integer", minimum: 0, maximum: 10 },
       precision:    { type: "integer", minimum: 0, maximum: 10 },
+      slop:         { type: "integer", minimum: 0, maximum: 10 },
       reasoning:    { type: "string" },
     },
-    required: ["completeness", "precision", "reasoning"],
+    required: ["completeness", "precision", "slop", "reasoning"],
   };
   return await geminiCall(geminiKey, prompt, schema, "judge/gemini");
 }
@@ -1203,6 +1204,7 @@ async function judgeWithClaude(question, answer, claudeKey, customPrompt, refere
 // A reference answer goes where the template says {{REFERENCE}}; a template without that
 // placeholder (e.g. one saved before v1.2.7) gets it right after the question.
 const REFERENCE_NOTE = "REFERENCE ANSWER (quality-checked by a domain expert). Use it as the factual baseline for both scores: points it makes that the ANSWER misses lower COMPLETENESS, statements that contradict it lower PRECISION. Do not penalise correct points the reference does not mention.";
+const SLOP_NOTE = 'In addition to the scores the rubric below asks for, rate SLOP 0-10 and return it as the integer field "slop" in your JSON. SLOP is how much of the answer is filler rather than content: AI boilerplate, empty hedging, padding, restating the question, repetition, generic phrasing, buzzwords, unrequested lists/headings/emoji. 0 = every sentence carries information, 10 = mostly filler. It must not change the other scores.';
 function buildJudgePrompt(question, answer, customTemplate, reference) {
   const template = customTemplate || DEFAULT_JUDGE_TEMPLATE;
   const at = template.indexOf("{{ANSWER}}");
@@ -1213,19 +1215,22 @@ function buildJudgePrompt(question, answer, customTemplate, reference) {
     const q = ref && !hasSlot ? `${question}\n\n${REFERENCE_NOTE}\n${ref}` : question;
     return out.replace(/\{\{QUESTION\}\}/g, q);
   };
+  // A custom template from before v1.4.10 has no SLOP rubric: put it at the top of the prefix
+  // (still identical for all four answers, so the cache keeps working).
+  const slop = /\bSLOP\b/.test(template) ? "" : SLOP_NOTE + "\n\n";
   if (at < 0) {
     // Custom template without an {{ANSWER}} placeholder: keep it whole, append the answer.
-    return { prefix: fill(template), suffix: `\n\nANSWER:\n${answer}` };
+    return { prefix: slop + fill(template), suffix: `\n\nANSWER:\n${answer}` };
   }
   return {
-    prefix: fill(template.slice(0, at)),
+    prefix: slop + fill(template.slice(0, at)),
     suffix: answer + fill(template.slice(at + "{{ANSWER}}".length)).replace(/\{\{ANSWER\}\}/g, answer),
   };
 }
 
 const DEFAULT_JUDGE_TEMPLATE = `You are an expert evaluator of AI chatbot answers.
 
-Score the ANSWER below 0–10 on two dimensions:
+Score the ANSWER below 0–10 on two quality dimensions:
 
 - COMPLETENESS: does it address all aspects of the question?
   0 = ignores most of what was asked
@@ -1237,8 +1242,14 @@ Score the ANSWER below 0–10 on two dimensions:
   5 = mixed — some specifics, some hand-waving, possibly minor errors
   10 = accurate, specific, well-supported, no notable errors
 
+Separately, rate SLOP 0–10. It is NOT part of the quality score and must not change the two scores above:
+- SLOP: how much of the answer is filler rather than content? Count AI boilerplate ("Great question!", "I hope this helps", "Let me know if…"), empty hedging and disclaimers, padding and restating the question, repetition, generic phrasing that would fit any topic, buzzwords, and lists, headings, tables or emoji the question did not call for.
+  0 = every sentence carries information
+  5 = noticeable padding or boilerplate around a real answer
+  10 = mostly filler, the substance would fit in a few sentences
+
 Output JSON only:
-{"completeness": <int 0-10>, "precision": <int 0-10>, "reasoning": "<one or two sentence justification>"}
+{"completeness": <int 0-10>, "precision": <int 0-10>, "slop": <int 0-10>, "reasoning": "<one or two sentence justification>"}
 
 QUESTION:
 {{QUESTION}}
