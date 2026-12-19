@@ -78,14 +78,37 @@ svg [data-tip] { cursor: default; }
 #tip { position: fixed; pointer-events: none; z-index: 10; background: oklch(0.2 0.02 280); border: 1px solid var(--b2); border-radius: 8px; padding: 8px 10px; font-size: 12px; color: var(--t1); max-width: 380px; white-space: pre-line; box-shadow: 0 6px 24px oklch(0 0 0 / .4); display: none; }
 .heatwrap { max-height: 720px; overflow: auto; }
 #log { font: 11px var(--mono); color: var(--t3); margin-top: 10px; white-space: pre-wrap; }
+.topnav { position: sticky; top: 12px; z-index: 9; display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin: -28px 0 28px; padding: 6px 8px 6px 14px; background: oklch(0.16 0.02 280 / 0.82); backdrop-filter: blur(14px) saturate(140%); -webkit-backdrop-filter: blur(14px) saturate(140%); border: 1px solid var(--b2); border-radius: 12px; box-shadow: 0 8px 28px oklch(0 0 0 / .35); font: 11px var(--mono); text-transform: uppercase; letter-spacing: .12em; }
+.topnav .brand { color: var(--accent); margin-right: 10px; white-space: nowrap; }
+.topnav a { color: var(--t3); text-decoration: none; padding: 6px 10px; border-radius: 8px; white-space: nowrap; transition: color .15s, background .15s; }
+.topnav a[hidden] { display: none; }
+.topnav a:hover { color: var(--t1); background: var(--elev2); }
+.topnav a.active { color: var(--t1); background: oklch(0.72 0.17 300 / .15); }
+.topnav .grow { flex: 1; }
+.topnav a.out { color: var(--t2); border: 1px solid var(--b2); }
+section[id] { scroll-margin-top: 76px; }
+html { scroll-behavior: smooth; }
 </style>
 </head>
 <body>
 <div class="wrap">
+  <nav class="topnav" aria-label="Abschnitte">
+    <span class="brand">◐ vergleich</span>
+    <a href="#c-load">Laden</a>
+    <a href="#c-tiles">Überblick</a>
+    <a href="#c-score">Score</a>
+    <a href="#c-heat">Pro Frage</a>
+    <a href="#c-setup">Testaufbau</a>
+    <a href="#c-quality">Qualität</a>
+    <a href="#c-jumps">Sprünge</a>
+    <a href="#c-summary">Zusammenfassung</a>
+    <span class="grow"></span>
+    <a class="out" href="dashboard.html">← Dashboard</a>
+  </nav>
   <h1>Läufe <span class="accent">vergleichen</span></h1>
   <p class="lede">Lädt zwei oder mehr Status-Dateien (oder Run-Bundles) und vergleicht sie pro Chatbot mit einem Bezugslauf. Verglichen werden nur Fragen, die ein Chatbot in allen geladenen Läufen beantwortet hat. Alles läuft im Browser, ohne API-Schlüssel.</p>
 
-  <section class="section">
+  <section class="section" id="c-load">
     <h2>Läufe laden</h2>
     <div class="controls">
       <input id="files" type="file" accept=".json" multiple>
@@ -97,22 +120,22 @@ svg [data-tip] { cursor: default; }
   </section>
 
   <div id="out" class="hidden">
-    <section class="section"><h2>Auf einen Blick</h2><div id="tiles" class="tiles"></div></section>
+    <section class="section" id="c-tiles"><h2>Auf einen Blick</h2><div id="tiles" class="tiles"></div></section>
     <section class="section" id="checks-sec"><h2>Vergleichbarkeit</h2><div id="checks"></div></section>
-    <section class="section"><h2>Score je Chatbot und Lauf · 95-%-Intervall</h2><div id="legend-a" class="legend"></div><div id="chart-score"></div></section>
+    <section class="section" id="c-score"><h2>Score je Chatbot und Lauf · 95-%-Intervall</h2><div id="legend-a" class="legend"></div><div id="chart-score"></div></section>
     <div class="grid2">
       <section class="section"><h2>Veränderung zum Bezugslauf · gepaart</h2><div id="legend-b" class="legend"></div><div id="chart-delta"></div></section>
       <section class="section"><h2>Qualität gegen Antwortzeit</h2><div id="legend-c" class="legend"></div><div id="chart-scatter"></div></section>
     </div>
-    <section class="section"><h2>Veränderung pro Frage</h2>
+    <section class="section" id="c-heat"><h2>Veränderung pro Frage</h2>
       <div class="controls" style="margin-bottom:10px"><label>Lauf <select id="heat-run"></select></label><label>sortiert <select id="heat-sort"><option value="abs">nach größter Veränderung</option><option value="order">in Katalog-Reihenfolge</option></select></label></div>
       <div class="legend" id="legend-e"></div><div class="heatwrap" id="chart-heat"></div></section>
-    <section class="section"><h2>Testaufbau pro Lauf</h2><div id="setup"></div></section>
-    <section class="section"><h2>Qualität · sauberer Score 0–10 auf gemeinsamen Fragen</h2><div id="scores"></div>
+    <section class="section" id="c-setup"><h2>Testaufbau pro Lauf</h2><div id="setup"></div></section>
+    <section class="section" id="c-quality"><h2>Qualität · sauberer Score 0–10 auf gemeinsamen Fragen</h2><div id="scores"></div>
       <p class="small" style="margin-top:10px">Score ohne Judge aus derselben Modellfamilie. Δ ist die gepaarte Differenz zum Bezugslauf über dieselben Fragen, in Klammern das 95-%-Bootstrap-Intervall. Schließt das Intervall die Null ein, ist der Unterschied mit diesen Fragen nicht belegt.</p></section>
     <section class="section"><h2>Antwortzeit und Antwortlänge · Median</h2><div id="cost"></div></section>
-    <section class="section"><h2>Fragen mit großen Sprüngen</h2><div id="jumps"></div></section>
-    <section class="section"><h2>Zusammenfassung (optional)</h2>
+    <section class="section" id="c-jumps"><h2>Fragen mit großen Sprüngen</h2><div id="jumps"></div></section>
+    <section class="section" id="c-summary"><h2>Zusammenfassung (optional)</h2>
       <p>Claude Opus 5.5 schreibt aus den Zahlen dieser Seite eine Zusammenfassung im Stil des Summary-Prompts aus dem Dashboard. Der Schlüssel bleibt im Speicher dieser Seite.</p>
       <div class="controls"><input id="claude-key" type="password" placeholder="Anthropic API key" style="width:280px"><button id="btn-summary">Zusammenfassung schreiben</button><button id="btn-export" class="ghost">⇣ als HTML speichern</button></div>
       <div id="summary" style="margin-top:14px"></div>
@@ -123,5 +146,6 @@ svg [data-tip] { cursor: default; }
 <script src="cr-methods.js"></script>
 <script src="summary-prompt.js"></script>
 <script src="compare.js"></script>
+<script src="nav.js"></script>
 </body>
 </html>
