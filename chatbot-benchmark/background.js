@@ -92,7 +92,20 @@ chrome.runtime.onInstalled.addListener(() => { ensureAlarm(); resumeIfNeeded(); 
 // files (askedAt of the answers, reset time from the notice). Partial: earlier answers had no
 // timestamp, so the counts are lower bounds. Added once, only to an empty log.
 async function seedLimitLog() {
-  if (((await lget(K_LIMIT_LOG)) || []).length) return;
+  const have = (await lget(K_LIMIT_LOG)) || [];
+  if (have.length) {
+    // v1.4.20: fix entries recorded with the pre-flight's stale tier, and drop same-wall doubles
+    const fixed = [];
+    for (const e of have) {
+      const t = tierFromNotice(e.notice);
+      const x = t && e.tier !== t ? { ...e, tier: t } : e;
+      const prev = fixed.filter(f => f.bot === x.bot).at(-1);
+      if (prev && Math.abs(Date.parse(x.hitAt) - Date.parse(prev.hitAt)) < 120000) continue;
+      fixed.push(x);
+    }
+    if (JSON.stringify(fixed) !== JSON.stringify(have)) await lset(K_LIMIT_LOG, fixed);
+    return;
+  }
   await lset(K_LIMIT_LOG, [
     { bot: "claude", tier: "free", partial: true, derived: true, hitAt: "2026-12-19T13:40:00Z", answers: 40, since: "2026-12-19T13:05:40Z",
       resetsAt: "2026-12-19T17:40:00Z", notice: "You are out of free messages until 6:40 PM" },
@@ -191,9 +204,20 @@ async function countAnswerNow(runId, botId, res) {
   u.count++; u.chars = (u.chars || 0) + (res.answer || "").length;
   await lset(kUsage(botId), u);
 }
+// The limit notice names the tier more reliably than the pre-flight field, which can lag behind
+// an account switch (v1.4.20: Grok free account still recorded as "paid").
+const tierFromNotice = n => /free tier|free messages|free plan|free limit/i.test(String(n || "")) ? "free" : null;
 function recordLimitHit(cb, res, resetsAtIso, tier) { return withLock("usage:" + cb.id, () => recordLimitHitNow(cb, res, resetsAtIso, tier)); }
 async function recordLimitHitNow(cb, res, resetsAtIso, tier) {
   const u = (await lget(kUsage(cb.id))) || { count: 0, since: null, chars: 0 };
+  const noticeTier = tierFromNotice(res.error || res.answer);
+  if (noticeTier && tier && tier !== noticeTier)
+    send("LOG", { level: "warn", msg: `${cb.label}: the limit notice says ${noticeTier} tier, pre-flight says "${tier}" · recorded as ${noticeTier}, please fix the plan in 02b pre-flight` });
+  tier = noticeTier || tier;
+  // two workers can hit the same wall moments apart: one entry per hit
+  const prevLog = (await lget(K_LIMIT_LOG)) || [];
+  const last = prevLog.filter(e => e.bot === cb.id).at(-1);
+  if (last && Date.now() - Date.parse(last.hitAt) < 120000) return;
   const entry = { bot: cb.id, tier: tier || null, partial: !!u.partial, hitAt: new Date().toISOString(), answers: u.count, since: u.since,
     answerChars: u.chars || 0, resetsAt: resetsAtIso || null, notice: String(res.error || res.answer || "").slice(0, 200) };
   await withLock("limitlog", async () => {

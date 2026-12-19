@@ -241,7 +241,7 @@ const RUN_PRESETS = {
     grok:    { modelLabel: "Expert (Grok 4.7)", level: "Expert", search: "unknown" },
   },
 };
-const PRESET_PLAN = { claude: "free", chatgpt: "free", gemini: "free", grok: "paid" };
+const PRESET_PLAN = { claude: "free", chatgpt: "free", gemini: "free", grok: "free" };   // all free since the fresh accounts of 2026-12-19
 function applyRunPreset(run) {
   const preset = RUN_PRESETS[run]; if (!preset) return;
   for (const cb of CHATBOTS) {
@@ -1022,7 +1022,9 @@ async function collectLimits() {
   try { live = await chrome.runtime.sendMessage({ type: "GET_LIMITS" }); } catch {}
   const seen = new Set(), log = [];
   for (const e of [...(state.limitLog || []), ...(live?.limitLog || [])]) {
-    const k = e.bot + "|" + e.hitAt; if (seen.has(k)) continue; seen.add(k); log.push(e);
+    const k = e.bot + "|" + e.hitAt; if (seen.has(k)) continue; seen.add(k);
+    // the notice names the tier better than a stale pre-flight (status files before v1.4.20)
+    log.push(/free tier|free messages|free plan|free limit/i.test(e.notice || "") ? { ...e, tier: "free" } : e);
   }
   return { log, usage: live?.usage || state.usage || {} };
 }
