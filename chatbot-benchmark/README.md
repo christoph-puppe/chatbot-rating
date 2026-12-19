@@ -193,6 +193,8 @@ Chrome aggressively throttles background tabs (timers, animations, DOM updates).
 
 ## Version
 
+**v1.4.14** — Pre-flight shows a "Pausen" row while any bot is paused by a usage limit, with **Alle Pausen zurücksetzen**: clears every bot's pause (`cb_cool_<bot>`) and restarts the quota count (`cb_usage_<bot>`), e.g. after switching to fresh accounts. Takes effect at the next start/continue.
+
 **v1.4.13** — Re-judging a loaded status file of the run the worker holds (same runId) now also writes the new scores into the worker's run, so "⇣ save status" afterwards no longer exports the old judgements without slop. German phrase list for the slop count (mined from real answers: "wenn du willst", "kurz gesagt", "Fazit", "Merksatz/Faustregel", "nicht nur … sondern", "wichtig/entscheidend ist", …); phrase density shown with two decimals; slop value column in the infographic no longer wraps.
 
 **v1.4.12** — Re-judge works on a loaded status file: "⟳ re-judge" shows right after "① load status file" (and after a finished run). It re-judges the answered cells with the current judge prompt (refused/empty/error are skipped), writes the new scores into the snapshot, downloads it as `<name>-rejudged.json`, and "② continue" carries them on. Re-judging a finished run writes the scores into the worker's run, so "⇣ save status" exports them. Result rows keep their question index (unasked questions no longer shift rows).

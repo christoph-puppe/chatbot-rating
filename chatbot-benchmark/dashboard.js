@@ -258,7 +258,7 @@ function renderPreflight() {
       </select>
       <input id="pf-ci" style="flex:1;min-width:260px" placeholder="custom instructions set in the chatbots (run 3), verbatim" value="${pfEsc(g.customInstructions)}">
     </div>`;
-  body.innerHTML = runRow + CHATBOTS.map(cb => {
+  body.innerHTML = runRow + `<div id="pf-pauses" class="pf-row" style="display:none;grid-template-columns:88px 1fr auto"></div>` + CHATBOTS.map(cb => {
     const c = state.productConfig[cb] || {};
     return `<div class="pf-row">
       <b>${PF_LABELS[cb]}</b>
@@ -276,8 +276,35 @@ function renderPreflight() {
   }).join("");
   $("pf-run").addEventListener("change", e => applyRunPreset(e.target.value));   // before the save listener
   body.querySelectorAll("input,select").forEach(el => el.addEventListener("change", saveProductConfig));
+  renderPauses();
 }
 loadProductConfig();
+
+// Usage-limit pauses (v1.4.14). background.js stores a pause as cb_cool_<bot> (until-epoch-ms).
+// After a switch to fresh accounts the old pauses are wrong: "Alle Pausen zurücksetzen" clears
+// every bot's pause and starts a new quota window (cb_usage_<bot>), so the next count is the new account's.
+async function renderPauses() {
+  const el = $("pf-pauses"); if (!el) return;
+  const got = await chrome.storage.local.get(CHATBOTS.map(cb => "cb_cool_" + cb));
+  const fmt = ms => new Date(ms).toLocaleString("de-DE", { weekday: "short", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+  const paused = CHATBOTS.filter(cb => (got["cb_cool_" + cb] || 0) > Date.now());
+  if (!paused.length) { el.style.display = "none"; el.innerHTML = ""; return; }
+  el.style.display = "";
+  el.innerHTML = `<b>Pausen</b>
+    <span>${paused.map(cb => `<span class="status-pill" title="usage limit hit · no questions until then">⏸ ${PF_LABELS[cb]} bis ${fmt(got["cb_cool_" + cb])}</span>`).join(" ")}</span>
+    <button type="button" class="btn ghost" id="pf-unpause" title="e.g. after switching to fresh accounts">Alle Pausen zurücksetzen</button>`;
+  $("pf-unpause").addEventListener("click", resetAllPauses);
+}
+async function resetAllPauses() {
+  const set = {};
+  for (const cb of CHATBOTS) { set["cb_cool_" + cb] = 0; set["cb_usage_" + cb] = { count: 0, since: null, chars: 0, partial: false }; }
+  await chrome.storage.local.set(set);
+  log("info", "all usage-limit pauses cleared · quota counts restart (new accounts) · takes effect at the next start/continue");
+  renderPauses();
+}
+chrome.storage.onChanged.addListener((ch, area) => {
+  if (area === "local" && Object.keys(ch).some(k => k.startsWith("cb_cool_"))) renderPauses();
+});
 
 function avgScore(s) {
   if (!s || s.error) return null;
