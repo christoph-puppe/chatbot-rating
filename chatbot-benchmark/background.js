@@ -112,6 +112,10 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       .then(sendResponse, e => sendResponse({ error: String(e?.message || e) }));
     return true;
   }
+  if (msg?.type === "RESET_PAUSES") {
+    resetPauses(msg.reason).then(sendResponse, e => sendResponse({ error: String(e?.message || e) }));
+    return true;
+  }
   if (msg?.type !== "EXPORT_STATE") return;
   exportState().then(sendResponse, e => sendResponse({ error: String(e?.message || e) }));
   return true;   // async response
@@ -142,6 +146,21 @@ async function getCooldowns() {
   const out = {};
   for (const c of CHATBOTS) out[c.id] = got[kCool(c.id)] || 0;
   return out;
+}
+// Pause reset (v1.4.15), e.g. after switching to fresh accounts: clears every bot's pause and
+// restarts its quota window. Each reset is kept in cb_pause_resets (exported as pauseResets),
+// with what was cleared, so the status file shows why the counts start again.
+const K_PAUSE_RESETS = "cb_pause_resets";
+async function resetPauses(reason) {
+  const cool = await getCooldowns();
+  const usage = Object.fromEntries(await Promise.all(CHATBOTS.map(async c => [c.id, (await lget(kUsage(c.id))) || null])));
+  const entry = { at: new Date().toISOString(), reason: reason || "manual reset",
+    cleared: Object.fromEntries(CHATBOTS.map(c => [c.id, { pausedUntil: cool[c.id] > Date.now() ? new Date(cool[c.id]).toISOString() : null, answersCounted: usage[c.id]?.count || 0 }])) };
+  const set = { [K_PAUSE_RESETS]: [...((await lget(K_PAUSE_RESETS)) || []), entry] };
+  for (const c of CHATBOTS) { set[kCool(c.id)] = 0; set[kUsage(c.id)] = { count: 0, since: null, chars: 0, partial: false }; }
+  await chrome.storage.local.set(set);
+  send("LOG", { level: "info", msg: `all usage-limit pauses cleared (${entry.reason}) · quota counts restart · takes effect at the next start/continue` });
+  return entry;
 }
 // ---------- free-tier quota measurement (v1.4.7) ----------
 // Counts the answers each product gave since its last usage-limit reset. When the limit hits,
@@ -740,7 +759,37 @@ async function exportState() {
     qMap: qMap || {}, askMap: askMap || {}, judgeMap: judgeMap || {},
     limitLog: (await lget(K_LIMIT_LOG)) || [],
     usage: Object.fromEntries(await Promise.all(CHATBOTS.map(async c => [c.id, (await lget(kUsage(c.id))) || null]))),
+    pauses: Object.fromEntries(Object.entries(await getCooldowns()).map(([id, ms]) => [id, ms > Date.now() ? new Date(ms).toISOString() : null])),
+    pauseResets: (await lget(K_PAUSE_RESETS)) || [],
   };
+}
+
+// Pauses, quota counters, limit log and resets travel in the status file (v1.4.15). On restore
+// they fill what this install does not know yet (e.g. after a reinstall); what it knows wins, so
+// a reset done here is not undone by an older file. Limit log and resets are merged.
+async function restoreLimits(snap) {
+  const merge = (mine, theirs, key) => {
+    const seen = new Set(mine.map(key)), out = [...mine];
+    for (const e of theirs || []) if (!seen.has(key(e))) { seen.add(key(e)); out.push(e); }
+    return out;
+  };
+  const resets = merge((await lget(K_PAUSE_RESETS)) || [], snap.pauseResets, e => e.at);
+  const lastReset = Math.max(0, ...resets.map(e => Date.parse(e.at) || 0));
+  const set = {
+    [K_LIMIT_LOG]: merge((await lget(K_LIMIT_LOG)) || [], snap.limitLog, e => e.bot + "|" + e.hitAt),
+    [K_PAUSE_RESETS]: resets,
+  };
+  const got = await chrome.storage.local.get(CHATBOTS.flatMap(c => [kCool(c.id), kUsage(c.id)]));
+  const exportedAt = Date.parse(snap.exportedAt || "") || 0;
+  let restored = 0;
+  for (const c of CHATBOTS) {
+    const until = Date.parse(snap.pauses?.[c.id] || "") || 0;
+    // a pause from a file saved before the last reset belongs to the old account
+    if (got[kCool(c.id)] === undefined && until > Date.now() && exportedAt >= lastReset) { set[kCool(c.id)] = until; restored++; }
+    if (got[kUsage(c.id)] === undefined && snap.usage?.[c.id] && exportedAt >= lastReset) set[kUsage(c.id)] = snap.usage[c.id];
+  }
+  await chrome.storage.local.set(set);
+  if (restored) send("LOG", { level: "warn", msg: `${restored} usage-limit pause(s) taken over from the status file · "Alle Pausen zurücksetzen" in pre-flight clears them` });
 }
 
 async function restoreState(snap, keys, retryTransient, sessionQuestions, questionSet, productConfig) {
@@ -752,6 +801,7 @@ async function restoreState(snap, keys, retryTransient, sessionQuestions, questi
     if (prev.runId !== snap.run.runId)
       await chrome.storage.local.remove([kQ(prev.runId), kAsk(prev.runId), kJudge(prev.runId), kTabs(prev.runId)]);
   }
+  await restoreLimits(snap);
   const runId = snap.run.runId;
   const askMap = { ...(snap.askMap || {}) };
   const judgeMap = { ...(snap.judgeMap || {}) };

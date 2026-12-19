@@ -296,10 +296,10 @@ async function renderPauses() {
   $("pf-unpause").addEventListener("click", resetAllPauses);
 }
 async function resetAllPauses() {
-  const set = {};
-  for (const cb of CHATBOTS) { set["cb_cool_" + cb] = 0; set["cb_usage_" + cb] = { count: 0, since: null, chars: 0, partial: false }; }
-  await chrome.storage.local.set(set);
-  log("info", "all usage-limit pauses cleared · quota counts restart (new accounts) · takes effect at the next start/continue");
+  // the service worker clears them and records the reset, which goes into every status file
+  const r = await chrome.runtime.sendMessage({ type: "RESET_PAUSES", reason: "manual reset in pre-flight (e.g. fresh accounts)" }).catch(e => ({ error: String(e) }));
+  if (r?.error) log("err", "pause reset failed: " + r.error);
+  else log("info", "all usage-limit pauses cleared · quota counts restart · takes effect at the next start/continue");
   renderPauses();
 }
 chrome.storage.onChanged.addListener((ch, area) => {
@@ -1768,6 +1768,7 @@ $("question-file")?.addEventListener("change", async (e) => {
     state.questionSetName = f.name.replace(/\.[^.]+$/, "");
     const withRef = state.questionSet.filter(q => q.reference).length;
     log("ok", `question set loaded: ${state.questionSet.length} questions${withRef ? `, ${withRef} with reference answers` : ""} · goes into the next bundle export`);
+    if (!state.pendingStatus) setAutoCount(state.questionSet.length);   // with a status, resumeSummary sets it
     $("btn-export-bundle")?.classList.remove("hidden");
   } catch (err) { log("err", `question file unreadable: ${err.message}`); }
 });
@@ -1954,6 +1955,15 @@ $("btn-export-status").addEventListener("click", async () => {
   log("ok", `exported status · ${p.phase}/${p.state} · ${p.questions} questions · ${p.asked}/${p.cells} asked · ${p.judged} judged (no API keys)`);
 });
 // Continue a run in two steps: ① load shows what the status holds, ② continue starts it.
+// "Question count" defaults to all open questions (v1.4.15): the whole question file, or what a
+// loaded status still has open, so a session runs until the usage limits show how many a
+// free account gets. A number the user typed is kept.
+function setAutoCount(n) {
+  const el = $("count"); if (!el || state.countTouched || !(n > 0)) return;
+  if (+el.max < n) el.max = n;
+  el.value = n;
+}
+$("count")?.addEventListener("input", e => { if (e.isTrusted) state.countTouched = true; });
 function resumeSummary() {
   const snap = state.pendingStatus; if (!snap) return;
   const qs = snap.run?.questions || [];
@@ -1968,8 +1978,9 @@ function resumeSummary() {
   const file = $("question-file")?.files?.length && state.questionSet?.length ? state.questionSet : null;
   const qText = q => typeof q === "string" ? q : q.question;
   const extra = file ? file.filter(q => !qs.some(x => x.question === qText(q) || x.question.endsWith("\n\n" + qText(q)))).length : 0;
-  const n = Math.max(1, parseInt($("count")?.value) || 10);
   const totalOpen = open + extra;
+  setAutoCount(totalOpen);
+  const n = Math.max(1, parseInt($("count")?.value) || 10);
   const byBot = bots.map(b => `${b} ${Object.entries(ask).filter(([k, a]) => k.split(":")[1] === b && st(a) === "answered").length}`).join(" · ");
   $("resume-summary").textContent =
     `Status ${snap.run.runId} · saved ${snap.exportedAt ? new Date(snap.exportedAt).toLocaleString() : "?"} · v${snap.extVersion || "?"}\n` +
