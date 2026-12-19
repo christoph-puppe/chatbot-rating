@@ -158,6 +158,12 @@ function patchRun(patch) { return serialUpdate(K_RUN, r => Object.assign(r, patc
 
 let driverLive = false;
 let currentRunId = null;   // the run the live driver belongs to; a new run supersedes an old driver
+// Generation counter (v1.4.2): bumped by start, continue (restore), re-run and cancel. "Continue a
+// run" keeps the SAME runId, so the runId check alone let the old driver's workers (old queue, old
+// config, cooldown sleeps) keep working in the background while the restored run waited for them.
+// Every check now compares the generation the driver started with.
+let runGen = 0, driverGen = 0;
+const superseded = () => runGen !== driverGen;
 const applySystem = (config, q) => config.systemMessage ? config.systemMessage + "\n\n" + q : q;
 function ensureAlarm() { chrome.alarms.get("cb-tick").then(a => { if (!a) chrome.alarms.create("cb-tick", { periodInMinutes: 1 }); }); }
 
@@ -188,7 +194,9 @@ async function closeOrphanTabs(runId) {
 // ---------- entry points ----------
 async function startBenchmark(config) {
   const prev = await lget(K_RUN);
-  if (prev && prev.runId) {   // reclaim storage from the previous run
+  runGen++;
+  if (prev && prev.runId) {   // reclaim storage from the previous run (close its tabs first)
+    await closeOrphanTabs(prev.runId);
     await chrome.storage.local.remove([kQ(prev.runId), kAsk(prev.runId), kJudge(prev.runId), kTabs(prev.runId)]);
   }
   const runId = "cb-" + Date.now().toString(36);
@@ -201,6 +209,7 @@ async function startBenchmark(config) {
 }
 
 async function cancelBenchmark() {
+  runGen++;
   const r = await lget(K_RUN);
   if (r) { await closeOrphanTabs(r.runId); await patchRun({ state: "cancelled" }); }
   stopKeepAlive();
@@ -244,7 +253,8 @@ async function driveRun() {
     if (!run || run.state !== "running") return;
     const myRunId = run.runId;
     currentRunId = myRunId;
-    const alive = () => run && run.state === "running" && run.runId === myRunId;
+    driverGen = runGen;
+    const alive = () => run && run.state === "running" && run.runId === myRunId && !superseded();
 
     if (run.phase === "preparing") {
       await prepareQuestions(run);
@@ -274,6 +284,9 @@ async function driveRun() {
     send("LOG", { level: "err", msg: "run error (will retry on next tick): " + String(e?.message || e) });
   } finally {
     driverLive = false;
+    // A newer start/continue arrived while this driver was busy: hand over now instead of
+    // waiting for the 1-minute alarm.
+    if (superseded()) resumeIfNeeded();
   }
 }
 
@@ -368,7 +381,7 @@ async function runAskLane(runId, questions, queue, concurrency, config, total, r
   const cooldownMin = config.cooldownMin || 15;
   const worker = async () => {
     while (true) {
-      if (currentRunId !== runId) return;
+      if (currentRunId !== runId || superseded()) return;
       const m0 = await lget(K_RUN); if (!m0 || m0.state !== "running") return;   // cancelled / superseded
       const now = Date.now();
       const cool = await getCooldowns();
@@ -380,7 +393,7 @@ async function runAskLane(runId, questions, queue, concurrency, config, total, r
       }
       if (idx === -1) {
         if (!queue.length) return;                        // all done
-        await sleep(Math.min(30000, Math.max(500, minUntil - now)));  // all remaining products cooling
+        await sleep(Math.min(10000, Math.max(500, minUntil - now)));  // all remaining products cooling
         continue;
       }
       const task = queue.splice(idx, 1)[0];
@@ -388,6 +401,7 @@ async function runAskLane(runId, questions, queue, concurrency, config, total, r
       if (((await lget(kAsk(runId))) || {})[key]) continue;   // idempotent skip on resume
       if (config.msgsPerHour) await paceProduct(task.cb.id, config.msgsPerHour);
       const res = await askOne(runId, task.cb, questions[task.qi].question, config);
+      if (superseded()) return;                           // cancelled / continued meanwhile: drop, don't record
       // rate-limit cue: a hit is the product wall, not an answer — cool the product and requeue.
       // Scan SHORT answers only (<=300 chars — a long news answer can legitimately contain cue
       // words like "quota"/"try again later" and would loop forever), AND the error string:
@@ -488,7 +502,7 @@ async function runJudging(run, questions, emitted) {
       }
   for (const t of tasks) t.warm = (t.ar.status || (t.ar.error ? "error" : (!t.ar.answer ? "empty" : "answered"))) === "answered";
   await runJudgeGroups(tasks, async ({ qi, key, ar, question, reference }) => {
-    if (currentRunId !== runId) return;                   // superseded by a newer run
+    if (currentRunId !== runId || superseded()) return;   // superseded by a newer run
     if (((await lget(kJudge(runId))) || {})[key]) { await maybeEmit(runId, qi, questions, emitted, reps); return; }
     const status = ar.status || (ar.error ? "error" : (!ar.answer ? "empty" : "answered"));
     let scored;
@@ -656,13 +670,15 @@ async function restoreState(snap, keys, retryTransient, sessionQuestions, questi
     }
   }
   currentRunId = runId;   // a still-live driver of another run stops at its next check
+  runGen++;               // ... and so does a live driver of this same run (same runId)
+  await closeOrphanTabs(runId);   // its open tabs, before the tab list is reset below
   await Promise.all([
     lset(K_RUN, run), lset(kQ(runId), qMap), lset(kAsk(runId), askMap),
     lset(kJudge(runId), judgeMap), lset(kTabs(runId), {}),
   ]);
   ensureAlarm();
   send("LOG", { level: "info", msg: `restored status ${runId} · ${Object.keys(askMap).length} answers, ${Object.keys(judgeMap).length} judgements kept${dropped ? ` · ${dropped} error/empty cells queued again` : ""}${added ? ` · ${added} questions added from the question file (${run.questions.length} in the run now)` : ""} · continuing from ${phase}` });
-  if (driverLive) send("LOG", { level: "warn", msg: "a previous run is still winding down — the restored run starts within a minute" });
+  if (driverLive) send("LOG", { level: "warn", msg: "stopping the previous driver — the restored run starts as soon as its current step ends" });
   driveRun();
 }
 
@@ -683,6 +699,7 @@ async function rerunTransient(includeRefused) {
   await serialUpdate(kAsk(run.runId), m => { for (const k of toRedo) delete m[k]; });
   await serialUpdate(kJudge(run.runId), m => { for (const k of toRedo) delete m[k]; });
   send("LOG", { level: "info", msg: `re-running ${toRedo.length} transient task(s)` });
+  runGen++;
   await patchRun({ phase: "asking", state: "running" });
   driveRun();
 }
