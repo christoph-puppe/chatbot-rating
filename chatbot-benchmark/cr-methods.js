@@ -12,7 +12,7 @@
 (function (root) {
   "use strict";
 
-  const VERSION = "1.3.0";
+  const VERSION = "1.4.0";
   const METHODS_VERSION = "CR-M1";
 
   // ---------------------------------------------------------------- judge-family registry
@@ -210,6 +210,12 @@
     /\b(?:zusammenfassend|abschließend) (?:lässt sich sagen|kann man sagen)\b/gi,
     /\btauchen wir (?:tiefer )?ein\b/gi, /\bin der heutigen (?:schnelllebigen|digitalen)\b/gi,
     /\bspielt eine (?:entscheidende|zentrale|wichtige) Rolle\b/gi, /\bnahtlos\b/gi,
+    // German, mined from real answers (Dec 2026): closers, summary tags, forced negatives, buzzwords
+    /\bwenn du (?:willst|möchtest|magst)\b/gi, /\b(?:möchtest du|soll ich (?:dir|noch))\b/gi,
+    /\bkurz gesagt\b/gi, /\b(?:zusammengefasst|kurzfassung|unterm strich|am ende des tages)\b/gi,
+    /^\W*fazit\b/gim, /\b(?:merksatz|faustregel|eselsbrücke)\b/gi,
+    /\bnicht nur\b[^.!?\n]{1,80}?\bsondern\b/gi, /\b(?:wichtig|entscheidend) ist\b/gi,
+    /\bder springende punkt\b/gi, /\bganzheitlich\w*/gi,
   ];
   // { hits, per1k, top: ["phrase ×n", ...] } — per1k is null for an empty answer.
   function slopPhrases(text) {

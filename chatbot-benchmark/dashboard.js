@@ -506,7 +506,7 @@ function renderSummary() {
       const errs = s.errors > 0 ? ` <span style="color:var(--red)">${s.errors} err</span>` : "";
       const userTag = s.userN > 0 ? ` <span style="color:var(--amber)">${s.userN}× you</span>` : "";
       const slopTag = (s.slopMean != null || s.slopPhrasesMean != null)
-        ? ` <span title="slop: judges 0–10 · boilerplate phrases per 1000 chars (not part of the score)">slop ${s.slopMean != null ? s.slopMean.toFixed(1) : "–"} · ${s.slopPhrasesMean != null ? s.slopPhrasesMean.toFixed(1) : "–"}/1k</span>` : "";
+        ? ` <span title="slop: judges 0–10 · boilerplate phrases per 1000 chars (not part of the score)">slop ${s.slopMean != null ? s.slopMean.toFixed(1) : "–"} · ${s.slopPhrasesMean != null ? s.slopPhrasesMean.toFixed(2) : "–"}/1k</span>` : "";
       const conf = s.conflictedJudges.length
         ? ` <span class="judge-conflict" title="clean score excludes same-family judge (${s.conflictedJudges.join(", ")})">⊘</span>` : "";
       return `<td class="score"><b>${clean}</b>${ci}${conf}<span class="ms">${sec}s${raw}${ref}${errs}${userTag}${slopTag}</span></td>`;
@@ -1071,10 +1071,10 @@ function buildInfographicHtml(data) {
   const slopRanked = data.ranking.filter(r => r.slop != null || r.slopPhrases != null)
     .sort((a, b) => (a.slop ?? 99) - (b.slop ?? 99));
   const slopRows = slopRanked.map(r => `
-        <div class="speed-row">
+        <div class="speed-row" style="grid-template-columns:100px 1fr 130px">
           <span class="speed-name" style="color:${cbColors[r.id]}">${r.label}</span>
           <div class="speed-track"><div class="speed-fill" style="width:${r.slop != null ? Math.max(2, r.slop * 10) : 0}%; background:${cbColors[r.id]}"></div></div>
-          <span class="speed-val">${r.slop != null ? r.slop.toFixed(1) : "–"} · ${r.slopPhrases != null ? r.slopPhrases.toFixed(1) : "–"}/1k</span>
+          <span class="speed-val">${r.slop != null ? r.slop.toFixed(1) : "–"} · ${r.slopPhrases != null ? r.slopPhrases.toFixed(2) : "–"}/1k</span>
         </div>`).join("");
   const slopSection = slopRows ? `
 <section class="section">
@@ -1915,7 +1915,7 @@ $("btn-rejudge").addEventListener("click", async () => {
     $("btn-start").disabled = false;
     $("btn-rejudge").disabled = false;
   });
-  port.postMessage({ type: "REJUDGE", config, results: state.results, runId: state.rejudgeStatus ? null : (state.runMeta?.runId || null) });
+  port.postMessage({ type: "REJUDGE", config, results: state.results, runId: state.runMeta?.runId || null });
 });
 
 // ===== status download / restore (works mid-run; restore continues where the file left off) =====

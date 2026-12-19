@@ -193,6 +193,8 @@ Chrome aggressively throttles background tabs (timers, animations, DOM updates).
 
 ## Version
 
+**v1.4.13** — Re-judging a loaded status file of the run the worker holds (same runId) now also writes the new scores into the worker's run, so "⇣ save status" afterwards no longer exports the old judgements without slop. German phrase list for the slop count (mined from real answers: "wenn du willst", "kurz gesagt", "Fazit", "Merksatz/Faustregel", "nicht nur … sondern", "wichtig/entscheidend ist", …); phrase density shown with two decimals; slop value column in the infographic no longer wraps.
+
 **v1.4.12** — Re-judge works on a loaded status file: "⟳ re-judge" shows right after "① load status file" (and after a finished run). It re-judges the answered cells with the current judge prompt (refused/empty/error are skipped), writes the new scores into the snapshot, downloads it as `<name>-rejudged.json`, and "② continue" carries them on. Re-judging a finished run writes the scores into the worker's run, so "⇣ save status" exports them. Result rows keep their question index (unasked questions no longer shift rows).
 
 **v1.4.11** — Sharper slop rubric (Christoph's version): deletion test, four counted categories (boilerplate/meta-talk, LLM rhetorical tics such as forced negatives and self-commentary tags, empty prose, unrequested formatting), explicit "do not penalize" cases and anchors 0 / 2–3 / 5 / 7–8 / 10; orthogonal to the quality scores. The phrase list now also counts signposting, forced negatives ("it's not X, it's Y"), self-commentary tags, holistic/leverage/robust and typographic apostrophes.

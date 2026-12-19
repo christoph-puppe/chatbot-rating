@@ -1271,9 +1271,9 @@ ANSWER:
 
 // ---------- re-judge existing answers ----------
 
-// runId: when it is the run this worker holds (a finished run), the new judgements are written
-// into its judge map too, so "save status" exports them. A loaded status file is patched by the
-// dashboard instead.
+// runId: when it is the run this worker holds (a finished run, or a loaded status file of that
+// same run), the new judgements are written into its judge map too, so "⇣ save status" exports
+// them. A loaded status file is additionally patched and downloaded by the dashboard.
 async function rejudge(config, existingResults, runId) {
   const ownRun = runId && ((await lget(K_RUN)) || {}).runId === runId;
   const results = existingResults.map(r =>

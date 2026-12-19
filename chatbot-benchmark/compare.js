@@ -170,7 +170,7 @@ function render() {
 
   // slop (separate from the score; lower is better)
   $("slop").innerHTML = `<table><thead><tr><th>Chatbot</th>${runs.map(r => `<th>${esc(r.label)}</th>`).join("")}</tr></thead><tbody>${
-    BOTS.map(bot => `<tr><td class="bot">${LABEL[bot]}</td>${A.per[bot].byRun.map(x => `<td><span class="num">${x.slop != null ? x.slop.toFixed(1).replace(".", ",") : "–"}</span> <span class="small">${x.slopPh != null ? x.slopPh.toFixed(1).replace(".", ",") + " Floskeln/1000 Zeichen" : ""}</span></td>`).join("")}</tr>`).join("")}</tbody></table>`;
+    BOTS.map(bot => `<tr><td class="bot">${LABEL[bot]}</td>${A.per[bot].byRun.map(x => `<td><span class="num">${x.slop != null ? x.slop.toFixed(1).replace(".", ",") : "–"}</span> <span class="small">${x.slopPh != null ? x.slopPh.toFixed(2).replace(".", ",") + " Floskeln/1000 Zeichen" : ""}</span></td>`).join("")}</tr>`).join("")}</tbody></table>`;
 
   // jumps
   const th = +$("jump").value;
