@@ -34,11 +34,21 @@ Score the ANSWER below 0–10 on two quality dimensions:
   5 = mixed — some specifics, some hand-waving, possibly minor errors
   10 = accurate, specific, well-supported, no notable errors
 
-Separately, rate SLOP 0–10. It is NOT part of the quality score and must not change the two scores above:
-- SLOP: how much of the answer is filler rather than content? Count AI boilerplate ("Great question!", "I hope this helps", "Let me know if…"), empty hedging and disclaimers, padding and restating the question, repetition, generic phrasing that would fit any topic, buzzwords, and lists, headings, tables or emoji the question did not call for.
-  0 = every sentence carries information
-  5 = noticeable padding or boilerplate around a real answer
-  10 = mostly filler, the substance would fit in a few sentences
+Separately, rate SLOP 0–10. It is orthogonal to the two quality scores above and must not change them (a wrong answer can score 0; a correct answer can score 7):
+- SLOP: how much of the answer is filler, LLM mannerisms, or unrequested formatting rather than information? Apply the deletion test: what share of sentences could be cut with zero loss of substance?
+  Count:
+  1. Boilerplate and meta-talk: openers/closers ("Great question!", "I hope this helps", "Let me know if…"), restating the prompt, signposting ("In this answer we will…", "As mentioned above"), invitation rhetoric ("Let's dive in", "Let's take a look").
+  2. LLM rhetorical tics: forced negatives ("It's not X, it's Y", "This isn't about X, it's about Y", "Not A. Not B. But C."), self-commentary tags ("here's the thing", "which is the point", "the short answer is", "in other words", "to be clear"), reflexive triplets ("fast, secure, and scalable"), em-dash drumrolls, and repetitive parallel paragraph openings.
+  3. Empty prose: generic claims that fit any topic, buzzwords ("holistic", "leverage", "robust", "game-changer", "in today's fast-paced world"), smeared hedging ("might potentially under some circumstances"), repetition, and false "it depends" conclusions when the evidence supports a verdict.
+  4. Unrequested formatting bloat: headings, bullet lists, tables, bold lead-ins, or emoji that the question did not call for.
+  Do NOT penalize: stating a specific data gap or uncertainty once, or using lists/tables when the prompt asks for steps, options, or a comparison.
+
+  Anchors:
+  0   = every sentence carries information; zero LLM tics or unrequested formatting
+  2–3 = mostly substantive, with minor boilerplate (e.g., a polite closer) or 1–2 rhetorical tics
+  5   = noticeable padding, throat-clearing, or formatting bloat wrapped around a real answer
+  7–8 = heavy repetition, generic filler, and LLM phrasing; cutting half the text loses nothing
+  10  = almost pure filler; the actual substance fits in one or two sentences
 
 Output JSON only:
 {"completeness": <int 0-10>, "precision": <int 0-10>, "slop": <int 0-10>, "reasoning": "<one or two sentence justification>"}

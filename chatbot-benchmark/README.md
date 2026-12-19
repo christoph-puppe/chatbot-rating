@@ -193,6 +193,8 @@ Chrome aggressively throttles background tabs (timers, animations, DOM updates).
 
 ## Version
 
+**v1.4.11** — Sharper slop rubric (Christoph's version): deletion test, four counted categories (boilerplate/meta-talk, LLM rhetorical tics such as forced negatives and self-commentary tags, empty prose, unrequested formatting), explicit "do not penalize" cases and anchors 0 / 2–3 / 5 / 7–8 / 10; orthogonal to the quality scores. The phrase list now also counts signposting, forced negatives ("it's not X, it's Y"), self-commentary tags, holistic/leverage/robust and typographic apostrophes.
+
 **v1.4.10** — Slop factor: judges rate filler 0–10 (`slop`, not part of the quality score) and a phrase list counts AI boilerplate per 1000 characters. Shown in results, modal, CSV, infographic and compare page; old status files load unchanged (judge slop "–", phrase count works).
 
 **v1.4.9** — Infographic: new section "04 — Kontingent" shows per chatbot how many answers the account got before its usage limit (all measured windows, "≥" when counting began mid-window), the window length, the block period and the provider's notice; bots without a hit show their answers so far. Data: the service worker's limit log (all runs) merged with the loaded status file's `limitLog`. The 2026-12-19 hits (Claude free ≥ 40, Grok paid ≥ 51), derived from that day's status files, are seeded once into an empty log.

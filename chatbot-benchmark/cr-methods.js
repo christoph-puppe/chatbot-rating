@@ -12,7 +12,7 @@
 (function (root) {
   "use strict";
 
-  const VERSION = "1.2.0";
+  const VERSION = "1.3.0";
   const METHODS_VERSION = "CR-M1";
 
   // ---------------------------------------------------------------- judge-family registry
@@ -182,19 +182,28 @@
   // answer text at display time, so old status files get it too. Not part of the quality score.
   const SLOP_PHRASES = [
     // openers and closers
-    /\bgreat question\b/gi, /\b(?:certainly|absolutely|of course)!/gi, /\bI(?:'d| would) be (?:happy|glad) to\b/gi,
+    /\bgreat question\b/gi, /\b(?:certainly|absolutely|of course)!/gi, /\bI(?:['’]d| would) be (?:happy|glad) to\b/gi,
     /\bI hope (?:this|that) helps\b/gi, /\b(?:let me know|feel free to (?:ask|reach out))\b/gi,
     /\bif you have any (?:other|further|more) questions\b/gi, /\bhappy to help\b/gi,
     // hedges and signposting
-    /\bit(?:'s| is) (?:important|worth|crucial|essential) to (?:note|mention|remember|consider)\b/gi,
-    /\bit(?:'s| is) worth (?:noting|mentioning)\b/gi, /\bkeep in mind\b/gi,
+    /\bit(?:['’]s| is) (?:important|worth|crucial|essential) to (?:note|mention|remember|consider)\b/gi,
+    /\bit(?:['’]s| is) worth (?:noting|mentioning)\b/gi, /\bkeep in mind\b/gi,
     /\b(?:in conclusion|in summary|to summarize|overall,|ultimately,)/gi,
-    /\b(?:let(?:'s| us) (?:dive|break (?:this|it) down|explore))\b/gi,
+    /\b(?:let(?:['’]s| us) (?:dive|break (?:this|it) down|explore))\b/gi,
     // buzzwords
     /\bdelve\b/gi, /\btapestry\b/gi, /\btestament to\b/gi, /\bnavigat(?:e|ing) the (?:complexities|landscape)\b/gi,
-    /\bin today's (?:fast-paced|digital|ever-changing|rapidly evolving)\b/gi, /\bever-(?:evolving|changing)\b/gi,
+    /\bin today['’]s (?:fast-paced|digital|ever-changing|rapidly evolving)\b/gi, /\bever-(?:evolving|changing)\b/gi,
     /\b(?:game[- ]changer|seamless(?:ly)?|cutting-edge|unlock(?:s|ing)? the (?:power|potential))\b/gi,
     /\bplays? a (?:crucial|pivotal|vital|key) role\b/gi, /\bin the realm of\b/gi, /\bembark on\b/gi,
+    // signposting and invitation rhetoric
+    /\bin this (?:answer|response),? (?:we|I)(?:['’]ll| will)\b/gi, /\bas (?:mentioned|noted|discussed) (?:above|earlier|before)\b/gi,
+    /\blet['’]s take a (?:closer )?look\b/gi,
+    // rhetorical tics: forced negatives, self-commentary tags
+    /\b(?:it|this|that)(?:['’]s| is)(?: not|n['’]t) (?:just |only |really |about )?[^.!?\n]{1,60}?[,;:—–]\s*(?:it|this|that)(?:['’]s| is)\b/gi,
+    /\bhere['’]s the (?:thing|kicker|catch)\b/gi, /\bwhich is the (?:whole )?point\b/gi, /\bthe short answer(?: is)?\b/gi,
+    /\bin other words\b/gi, /\bto be clear\b/gi,
+    // empty prose
+    /\bholistic(?:ally)?\b/gi, /\bleverag(?:e|es|ing)\b/gi, /\brobust\b/gi, /\bmight potentially\b/gi,
     // German
     /\bgute Frage\b/gi, /\bich hoffe,? (?:das|dies) hilft\b/gi, /\blass(?:en Sie)? (?:mich|mir) wissen\b/gi,
     /\bmelde dich gern\b/gi, /\bes ist (?:wichtig|erwähnenswert|entscheidend),? (?:zu )?(?:beachten|erwähnen)\b/gi,
