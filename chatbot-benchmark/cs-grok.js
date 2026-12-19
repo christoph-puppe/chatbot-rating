@@ -37,7 +37,8 @@
   function extractText(el) {
     if (!el) return "";
 
-    const blockTags = ['P', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'LI', 'PRE', 'BLOCKQUOTE'];
+    // TR since v1.4.19: tables were dropped from the captured answer (cells are not blocks).
+    const blockTags = ['P', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'LI', 'PRE', 'BLOCKQUOTE', 'TR'];
     const blocks = el.querySelectorAll(blockTags.join(', '));
 
     if (blocks.length > 0) {
@@ -51,7 +52,9 @@
       });
 
       return topLevelBlocks
-        .map(b => (b.textContent || "").trim())
+        .map(b => b.tagName === "TR"
+          ? Array.from(b.children).map(c => (c.textContent || "").replace(/\s+/g, " ").trim()).join(" | ")
+          : (b.textContent || "").trim())
         .filter(Boolean)
         .join("\n\n");
     }

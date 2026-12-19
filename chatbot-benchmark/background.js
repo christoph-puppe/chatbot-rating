@@ -134,6 +134,7 @@ const kQ = id => "cb_q_" + id;         // during 'preparing': {origIndex: {quest
 const kAsk = id => "cb_ask_" + id;     // {"qi:chatbotId": {chatbot, answer, durationMs, error}}
 const kJudge = id => "cb_judge_" + id; // {"qi:chatbotId": {gemini, claude, errored}}
 const kTabs = id => "cb_tabs_" + id;   // {tabId: true} open ask-tabs (orphan cleanup)
+const kRl = id => "cb_rl_" + id;       // {"qi:bot:rep": n} usage-limit requeues per cell, across sessions
 // ask/judge maps are keyed "qi:chatbotId:rep" (v2). reps defaults to 1.
 const taskKey = (qi, botId, rep) => qi + ":" + botId + ":" + rep;
 const repsOf = config => Math.max(1, Math.min(3, (config && config.reps) || 1));
@@ -169,7 +170,8 @@ async function resetPauses(reason) {
 // Survives across runs (chrome.storage), exported in every status file as limitLog.
 const kUsage = botId => "cb_usage_" + botId;   // {count, since, chars}
 const K_LIMIT_LOG = "cb_limit_log";
-async function countAnswer(runId, botId, res) {
+function countAnswer(runId, botId, res) { return withLock("usage:" + botId, () => countAnswerNow(runId, botId, res)); }
+async function countAnswerNow(runId, botId, res) {
   let u = await lget(kUsage(botId));
   if (!u) {
     // First count on this install: if a past pause tells when the last window began, seed the
@@ -189,30 +191,44 @@ async function countAnswer(runId, botId, res) {
   u.count++; u.chars = (u.chars || 0) + (res.answer || "").length;
   await lset(kUsage(botId), u);
 }
-async function recordLimitHit(cb, res, resetsAtIso, tier) {
+function recordLimitHit(cb, res, resetsAtIso, tier) { return withLock("usage:" + cb.id, () => recordLimitHitNow(cb, res, resetsAtIso, tier)); }
+async function recordLimitHitNow(cb, res, resetsAtIso, tier) {
   const u = (await lget(kUsage(cb.id))) || { count: 0, since: null, chars: 0 };
   const entry = { bot: cb.id, tier: tier || null, partial: !!u.partial, hitAt: new Date().toISOString(), answers: u.count, since: u.since,
     answerChars: u.chars || 0, resetsAt: resetsAtIso || null, notice: String(res.error || res.answer || "").slice(0, 200) };
-  const log = (await lget(K_LIMIT_LOG)) || [];
-  log.push(entry);
-  await lset(K_LIMIT_LOG, log.slice(-200));
+  await withLock("limitlog", async () => {
+    const log = (await lget(K_LIMIT_LOG)) || [];
+    log.push(entry);
+    await lset(K_LIMIT_LOG, log.slice(-200));
+  });
   await lset(kUsage(cb.id), { count: 0, since: null, chars: 0, partial: false });
   const t = iso => iso ? new Date(iso).toLocaleString([], { weekday: "short", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "?";
   send("LOG", { level: "warn", msg: `${cb.label}${tier ? " (" + tier + ")" : ""}: usage limit after ${u.count}${u.partial ? "+ (counting began mid-window)" : ""} answers since ${t(u.since)} · blocked until ${t(resetsAtIso)}${u.since && resetsAtIso ? ` · window ≈ ${((Date.parse(resetsAtIso) - Date.parse(u.since)) / 3600000).toFixed(1)} h` : ""}` });
 }
 
-async function setCooldown(botId, minutes) { await lset(kCool(botId), Date.now() + minutes * 60000); }
+// Never shortens a running pause: a second worker hitting the same wall with no reset time
+// must not cut a pause that the first one set from the page's reset time (v1.4.19).
+async function setCooldown(botId, minutes) {
+  const until = Date.now() + minutes * 60000;
+  if (((await getCooldowns())[botId] || 0) < until) await lset(kCool(botId), until);
+}
 // optional per-product msgs/hour cap (config.msgsPerHour; 0 = off)
+// The send slot is reserved under a lock (v1.4.19), so concurrent asks of one bot cannot all
+// see a free slot; the wait itself happens outside the lock.
 async function paceProduct(botId, cap) {
   if (!cap) return;
   const key = kPace(botId);
-  let pace = ((await lget(key)) || []).filter(t => t >= Date.now() - 3600000);
-  if (pace.length >= cap) {
-    const waitMs = (pace[0] + 3600000) - Date.now();
-    if (waitMs > 0) { send("LOG", { level: "info", msg: `${botId}: ${cap}/h cap reached — waiting ${Math.round(waitMs / 1000)}s` }); await sleep(waitMs); }
-  }
-  pace.push(Date.now());
-  await lset(key, pace.filter(t => t >= Date.now() - 3600000));
+  const slot = await withLock("pace:" + botId, async () => {
+    const now = Date.now();
+    const pace = ((await lget(key)) || []).filter(t => t >= now - 3600000).sort((a, b) => a - b);
+    // the cap-th newest send must be an hour old before the next slot opens
+    const at = pace.length >= cap ? Math.max(now, pace[pace.length - cap] + 3600000) : now;
+    pace.push(at);
+    await lset(key, pace);
+    return at;
+  });
+  const waitMs = slot - Date.now();
+  if (waitMs > 0) { send("LOG", { level: "info", msg: `${botId}: ${cap}/h cap reached — waiting ${Math.round(waitMs / 1000)}s` }); await sleep(waitMs); }
 }
 
 const lget = async k => (await chrome.storage.local.get(k))[k];
@@ -228,6 +244,18 @@ function serialUpdate(key, mutate) {
     return m;
   });
   _writeChain = p.catch(() => {});
+  return p;
+}
+// Per-name mutex for read-modify-write sequences that are not a plain map patch (quota counter,
+// pacing window, limit log). Several asks of one bot finish at the same moment; without it two
+// of them read count=12 and both write 13 (v1.4.19).
+const _locks = new Map();
+function withLock(name, fn) {
+  const prev = _locks.get(name) || Promise.resolve();
+  const p = prev.then(fn);
+  const tail = p.catch(() => {});
+  _locks.set(name, tail);
+  tail.then(() => { if (_locks.get(name) === tail) _locks.delete(name); });
   return p;
 }
 function patchRun(patch) { return serialUpdate(K_RUN, r => Object.assign(r, patch)); }
@@ -290,7 +318,7 @@ async function startBenchmark(config) {
   runGen++;
   if (prev && prev.runId) {   // reclaim storage from the previous run (close its tabs first)
     await closeOrphanTabs(prev.runId);
-    await chrome.storage.local.remove([kQ(prev.runId), kAsk(prev.runId), kJudge(prev.runId), kTabs(prev.runId)]);
+    await chrome.storage.local.remove([kQ(prev.runId), kAsk(prev.runId), kJudge(prev.runId), kTabs(prev.runId), kRl(prev.runId)]);
   }
   const runId = "cb-" + Date.now().toString(36);
   currentRunId = runId;   // supersede any still-running driver from a previous run
@@ -341,10 +369,12 @@ async function driveRun() {
   driverLive = true;
   startKeepAlive();
   ensureAlarm();
+  let failPhase = null, failRunId = null;
   try {
     let run = await lget(K_RUN);
     if (!run || run.state !== "running") return;
     const myRunId = run.runId;
+    failRunId = myRunId; failPhase = run.phase;
     currentRunId = myRunId;
     driverGen = runGen;
     const alive = () => run && run.state === "running" && run.runId === myRunId && !superseded();
@@ -353,6 +383,7 @@ async function driveRun() {
       await prepareQuestions(run);
       run = await lget(K_RUN); if (!alive()) return;
     }
+    failPhase = run.phase;
 
     const questions = run.questions || [];
     const reps = repsOf(run.config);
@@ -372,9 +403,26 @@ async function driveRun() {
     }
     await finishRun(run, questions);
   } catch (e) {
-    // leave state 'running' so the 1-min alarm retries (resume); surface the error
-    send("ERROR", { message: String(e?.message || e) });
-    send("LOG", { level: "err", msg: "run error (will retry on next tick): " + String(e?.message || e) });
+    // Leave state 'running' so the 1-min alarm retries (resume); surface the error.
+    // v1.4.19: preparation errors are usually permanent (bad source, HTTP 4xx, bad key → no
+    // questions). After 3 failed attempts, or when the run already went to 'error', the run ends
+    // with state 'error' and DONE, instead of refetching every minute with the dashboard stuck.
+    const msg = String(e?.message || e);
+    send("ERROR", { message: msg });
+    let gaveUp = false;
+    if (!superseded() && failPhase === "preparing" && failRunId) {
+      const r = await lget(K_RUN).catch(() => null);
+      if (r && r.runId === failRunId) {
+        const n = (r.prepErrors || 0) + 1;
+        gaveUp = r.state === "error" || n >= 3;
+        await driverPatch(gaveUp ? { state: "error", prepErrors: n, lastError: msg } : { prepErrors: n, lastError: msg });
+      }
+    }
+    if (gaveUp) {
+      stopKeepAlive();
+      send("LOG", { level: "err", msg: "run stopped, preparation failed: " + msg });
+      send("DONE", {});
+    } else send("LOG", { level: "err", msg: "run error (will retry on next tick): " + msg });
   } finally {
     driverLive = false;
     // A newer start/continue arrived while this driver was busy: hand over now instead of
@@ -477,7 +525,7 @@ async function runAsking(run, questions) {
 // Worker pool that honours per-product rate-limit cooldowns and requeues on a rate-limit cue.
 // The task pick (scan + splice) is synchronous so concurrent workers never grab the same task.
 async function runAskLane(runId, questions, queue, concurrency, config, total, reps) {
-  const rlCount = {};                                     // taskKey -> rate-limit requeue count
+  const rlCount = {};                                     // "t:"+taskKey -> transient requeue count (this session)
   const cooldownMin = config.cooldownMin || 15;
   // v1.4.17 heartbeat: with no answer for a minute the lane says what it waits for (asks still
   // in flight per bot and how long, queued cells, pauses), so a long wait is not a silent hang.
@@ -549,8 +597,10 @@ async function runAskLane(runId, questions, queue, concurrency, config, total, r
         (!res.error && (res.answer || "").length <= 300 && M.isRateLimited(task.cb.id, res.answer)) ||
         (!!res.error && M.isRateLimited(task.cb.id, res.error));
       if (rlHit) {
-        rlCount[key] = (rlCount[key] || 0) + 1;
-        if (rlCount[key] < 3) {
+        // v1.4.19: counted per cell in storage. Since 1.4.18 a hit ends the session for the bot, so
+        // an in-memory count never got past 1 and a cell that falsely matched a cue looped forever.
+        const nHits = (await serialUpdate(kRl(runId), mm => { mm[key] = (mm[key] || 0) + 1; }))[key];
+        if (nHits < 3) {
           // An adapter that read the product's reset time appends "[resetsAt=<ISO>]": cool down
           // until then (+1 min) instead of the fixed cooldown, so a free-tier wall of several
           // hours does not burn the 3 requeues in 45 minutes. Capped at 8 days (weekly limits).
@@ -559,15 +609,18 @@ async function runAskLane(runId, questions, queue, concurrency, config, total, r
           const mins = Number.isFinite(until) && until > Date.now()
             ? Math.min(8 * 24 * 60, Math.max(cooldownMin, Math.ceil((until - Date.now()) / 60000) + 1))
             : cooldownMin;
-          // first hit of this window (other workers may hit the same wall moments later)
-          if (((await getCooldowns())[task.cb.id] || 0) <= Date.now())
-            await recordLimitHit(task.cb, res, Number.isFinite(until) ? new Date(until).toISOString() : null, config.productConfig?.[task.cb.id]?.plan || null);
-          await setCooldown(task.cb.id, mins);
+          // first hit of this window (other workers may hit the same wall moments later): the
+          // check, the log entry and the pause run under one lock, so the wall is logged once.
+          await withLock("limit:" + task.cb.id, async () => {
+            if (((await getCooldowns())[task.cb.id] || 0) <= Date.now())
+              await recordLimitHit(task.cb, res, Number.isFinite(until) ? new Date(until).toISOString() : null, config.productConfig?.[task.cb.id]?.plan || null);
+            await setCooldown(task.cb.id, mins);
+          });
           // v1.4.6: defer the bot's other asks at once instead of letting each tab run into the
           // same wall for the full maxWait; their failures are requeued below without counting.
           await closeBotTabs(task.cb.id);
           const when = new Date(Date.now() + mins * 60000).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" });
-          send("LOG", { level: "warn", msg: `${task.cb.label}: rate-limit → paused until ${when} (${mins}m${ra ? ", reset time from the page" : ""}; requeued ${rlCount[key]}/3)${res.error ? " · " + res.error.slice(0, 200) : ""}` });
+          send("LOG", { level: "warn", msg: `${task.cb.label}: rate-limit → paused until ${when} (${mins}m${ra ? ", reset time from the page" : ""}; requeued ${nHits}/3)${res.error ? " · " + res.error.slice(0, 200) : ""}` });
           queue.push(task);                               // requeue to tail; do NOT record
           continue;
         }
@@ -822,7 +875,7 @@ async function restoreState(snap, keys, retryTransient, sessionQuestions, questi
   if (prev?.runId) {
     await closeOrphanTabs(prev.runId);
     if (prev.runId !== snap.run.runId)
-      await chrome.storage.local.remove([kQ(prev.runId), kAsk(prev.runId), kJudge(prev.runId), kTabs(prev.runId)]);
+      await chrome.storage.local.remove([kQ(prev.runId), kAsk(prev.runId), kJudge(prev.runId), kTabs(prev.runId), kRl(prev.runId)]);
   }
   await restoreLimits(snap);
   const runId = snap.run.runId;
@@ -834,6 +887,18 @@ async function restoreState(snap, keys, retryTransient, sessionQuestions, questi
       if (["error", "empty"].includes(statusOf(a))) { delete askMap[k]; delete judgeMap[k]; dropped++; }
     }
   }
+  // v1.4.19: answers marked "refused" by the old, too broad refusal cues are classified again;
+  // those that now count as answered lose their "skipped" judge record and get judged.
+  let reclassified = 0;
+  for (const [k, a] of Object.entries(askMap)) {
+    if (statusOf(a) !== "refused") continue;
+    const st = M.classifyAnswer(a.answer, a.error);
+    if (st === "refused") continue;
+    askMap[k] = { ...a, status: st };
+    if (judgeMap[k]?.skipped) delete judgeMap[k];
+    reclassified++;
+  }
+  if (reclassified) send("LOG", { level: "info", msg: `${reclassified} answers marked refused by the old refusal cues count as answered now and get judged` });
   // judge records whose answer is gone are stale
   for (const k of Object.keys(judgeMap)) if (!askMap[k]) delete judgeMap[k];
   const phase = snap.run.questions ? "asking" : "preparing";   // later phases skip what is done
@@ -1361,7 +1426,12 @@ ANSWER:
 // same run), the new judgements are written into its judge map too, so "⇣ save status" exports
 // them. A loaded status file is additionally patched and downloaded by the dashboard.
 async function rejudge(config, existingResults, runId) {
-  const ownRun = runId && ((await lget(K_RUN)) || {}).runId === runId;
+  const held = (await lget(K_RUN)) || {};
+  const ownRun = runId && held.runId === runId;
+  // Results from a bundle import are compacted (empty rows dropped, bundles merged), so their
+  // array index is not the run's question index. Map by question text (v1.4.19); a row that is
+  // not found in the run is not written back.
+  const runQi = new Map((held.questions || []).map((q, i) => [q.question, i]));
   const results = existingResults.map(r =>
     r ? { ...r, answers: r.answers.map(a => ({ ...a })) } : null
   );
@@ -1393,7 +1463,8 @@ async function rejudge(config, existingResults, runId) {
     ]);
     send("LOG", { level: "debug", msg: `  Q${qi+1}/${ar.chatbot}: gemini=${fmtScore(gScore)} claude=${fmtScore(cScore)}` });
     results[qi].answers[ci] = { ...ar, scores: { gemini: gScore, claude: cScore } };
-    if (ownRun) await serialUpdate(kJudge(runId), m => { m[taskKey(qi, ar.chatbot, ar.rep || 0)] = { gemini: gScore, claude: cScore }; });
+    const rqi = (held.questions?.[qi]?.question === question) ? qi : runQi.get(question);
+    if (ownRun && rqi != null) await serialUpdate(kJudge(runId), m => { m[taskKey(rqi, ar.chatbot, ar.rep || 0)] = { gemini: gScore, claude: cScore }; });
     completed++;
     send("PHASE", { phase: "asking", done: completed, total: totalAnswers });
 

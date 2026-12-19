@@ -265,7 +265,10 @@
         const model = { model: data.model || null, thinkingMode: st.thinking_mode ?? data.effective_thinking_mode ?? null, effort: st.effort_level ?? null,
           webSearch: st.enabled_web_search ?? null, memory: st.chat_memory_mode ?? null };
         if (text && stopped && stableFor >= 1500) return { text, how: `api stop_reason=${last.stop_reason}`, model };
-        if (text && stableFor >= 8000 && !document.querySelector(SEL.stopBtn)) return { text, how: "api stable" };
+        // No stop_reason yet: during a web search or a long thinking step the text before the tool
+        // call ("Let me look that up…") does not change for many seconds, and a background tab
+        // may render no stop button at all. v1.4.19: wait 60 s of no change, not 8 s.
+        if (text && stableFor >= 60000) return { text, how: "api stable (no stop_reason)" };
         break;
       }
       if (!org && Date.now() - tStart > 30000) return { error: `conversation api status ${lastStatus}` };
@@ -294,11 +297,15 @@
       if (t && t.length < 400 && LIMIT_RE.test(t)) return t.slice(0, 240);
     }
     // The notice often sits above the composer as plain text: scan the short lines of the page
-    // outside any rendered answer.
+    // outside any rendered answer. v1.4.19: and outside the question we sent — a question about
+    // "API rate limits" sits in the user bubble and paused Claude as usage-limited.
     const lines = (document.body?.innerText || "").split("\n");
+    const q = askedQuestion.replace(/\s+/g, " ");
     for (const line of lines) {
       const t = line.trim();
-      if (t.length > 8 && t.length < 200 && LIMIT_RE.test(t) && !document.querySelector(SEL.markdown + ', [data-testid="assistant-message"]')?.innerText?.includes(t)) return t;
+      if (t.length > 8 && t.length < 200 && LIMIT_RE.test(t)
+        && !(q && q.includes(t.replace(/\s+/g, " ")))
+        && !document.querySelector(SEL.markdown + ', [data-testid="assistant-message"]')?.innerText?.includes(t)) return t;
     }
     return null;
   }
@@ -321,9 +328,11 @@
     } catch { return null; }
   }
 
+  let askedQuestion = "";
   function throwIfLimited() { const n = limitNotice(); if (n) throw limitError(n); }
 
   async function ask(question, { maxWaitMs = 300000 } = {}) {
+    askedQuestion = String(question || "");
     B.log("claude: locating composer…");
     // Poll in short steps so a usage-limit notice (composer missing or disabled) ends the wait.
     let composer = null;

@@ -151,6 +151,39 @@ function setStatus(text, cls) {
   const p = $("status-pill");
   p.textContent = text;
   p.className = "status-pill" + (cls ? " " + cls : "");
+  $("btn-stop")?.classList.toggle("hidden", cls !== "running");   // v1.4.19: a run can be stopped
+}
+// v1.4.19: "■ stop" cancels the run in the service worker (closes its tabs; answers so far stay
+// in storage and in "⇣ save status").
+$("btn-stop")?.addEventListener("click", () => {
+  try { state.port.postMessage({ type: "CANCEL_BENCHMARK" }); }
+  catch {
+    const port = chrome.runtime.connect({ name: "dashboard" });
+    state.port = port;
+    port.onMessage.addListener(msg => handleBgMessage(msg));
+    port.postMessage({ type: "CANCEL_BENCHMARK" });
+  }
+  log("warn", "stopping the run…");
+});
+// v1.4.19: a dashboard opened (or reloaded) while a run is going reattaches to it, so the run's
+// log, progress and the stop button are back. Start/continue stay usable (continue is how a
+// stuck run is restarted) but ask before they replace a different running run.
+chrome.storage.local.get("cb_run").then(({ cb_run: run }) => {
+  if (!run || run.state !== "running" || state.port) return;
+  $("phases").classList.remove("hidden");
+  setStatus("running", "running");
+  log("info", `run ${run.runId} is still going in the background (${run.phase}) · reattached`);
+  const port = chrome.runtime.connect({ name: "dashboard" });
+  state.port = port;
+  port.onMessage.addListener(msg => handleBgMessage(msg));
+}).catch(() => {});
+// true when no other run is running, or the user agrees to replace it
+async function okToReplaceRun(keepRunId) {
+  const { cb_run: live } = await chrome.storage.local.get("cb_run");
+  if (live?.state !== "running" || live.runId === keepRunId) return true;
+  if (confirm(`Run ${live.runId} is still running (${live.phase}). Starting another run closes its tabs and deletes its answers that are not in a saved status file. Continue anyway?`)) return true;
+  log("info", "cancelled · the running run goes on");
+  return false;
 }
 
 // ===== phase progress =====
@@ -567,8 +600,8 @@ function openModal(question, chatbot, ans) {
     const flag = conflicted.includes(judge)
       ? ` <span class="judge-conflict" title="same family as ${chatbot} — excluded from the clean score">⊘ circular</span>` : "";
     if (!j) return `<b>${who}:</b>${flag} —`;
-    if (j.error) return `<b>${who}:</b>${flag} error — ${j.error}`;
-    return `<b>${who}:</b>${flag} completeness ${j.completeness}/10 · precision ${j.precision}/10${typeof j.slop === "number" ? ` · slop ${j.slop}/10` : ""} — ${escapeHtml(j.reasoning || "")}`;
+    if (j.error) return `<b>${who}:</b>${flag} error — ${escapeHtml(String(j.error))}`;
+    return `<b>${who}:</b>${flag} completeness ${escapeHtml(String(j.completeness))}/10 · precision ${escapeHtml(String(j.precision))}/10${typeof j.slop === "number" ? ` · slop ${j.slop}/10` : ""} — ${escapeHtml(j.reasoning || "")}`;
   };
   $("modal-judges").innerHTML = `
     <div style="font-size:16px;margin-bottom:12px;color:var(--text-primary)">
@@ -1837,6 +1870,8 @@ $("btn-start").addEventListener("click", async () => {
   if (!config.geminiKey) { log("err", "Gemini API key missing"); return; }
   if (!config.claudeKey) { log("err", "Anthropic API key missing"); return; }
 
+  if (!(await okToReplaceRun(null))) return;
+
   state.running = true;
   state.results = [];
   $("results-body").innerHTML = "";
@@ -1896,6 +1931,7 @@ function handleBgMessage(msg) {
     case "DONE":
       state.running = false;
       $("btn-start").disabled = false;
+      if ($("status-pill").classList.contains("running")) setStatus("stopped", "");   // cancelled / ended early
       $("btn-export").classList.remove("hidden");
       $("btn-infographic").classList.remove("hidden");
       $("btn-export-questions").classList.remove("hidden");
@@ -1908,6 +1944,11 @@ function handleBgMessage(msg) {
     case "ERROR":
       log("err", msg.payload.message);
       setStatus("error", "error");
+      // v1.4.19: a run that failed for good (or never started) must not leave Start disabled.
+      chrome.storage.local.get("cb_run").then(({ cb_run: r }) => {
+        if (!r || r.state !== "running") { state.running = false; $("btn-start").disabled = false; }
+        else setStatus("running · retrying", "running");
+      }).catch(() => {});
       break;
   }
 }
@@ -2067,6 +2108,7 @@ $("btn-resume").addEventListener("click", async () => {
   await saveKeys();
   const keys = { geminiKey: $("gemini-key")?.value?.trim() || "", claudeKey: $("claude-key")?.value?.trim() || "" };
   if (!keys.geminiKey || !keys.claudeKey) { log("err", "enter both API keys before continuing a run"); return; }
+  if (!(await okToReplaceRun(snap.run?.runId))) return;
   const retryTransient = $("status-retry-transient")?.checked !== false;
   const sessionQuestions = Math.max(1, parseInt($("count")?.value) || 10);
   const questionSet = $("question-file")?.files?.length ? state.questionSet : null;
@@ -2168,8 +2210,8 @@ function openBlindModal(index) {
     $("b-notes-" + ci).value = notes;
 
     // Live update slider values
-    $("b-comp-" + ci).addEventListener("input", e => $("b-comp-val-" + ci).textContent = e.target.value);
-    $("b-prec-" + ci).addEventListener("input", e => $("b-prec-val-" + ci).textContent = e.target.value);
+    $("b-comp-" + ci).addEventListener("input", e => { e.target.dataset.touched = "1"; $("b-comp-val-" + ci).textContent = e.target.value; });
+    $("b-prec-" + ci).addEventListener("input", e => { e.target.dataset.touched = "1"; $("b-prec-val-" + ci).textContent = e.target.value; });
   });
 
   $("blind-modal-bg").classList.add("open");
@@ -2187,12 +2229,19 @@ $("btn-blind-save").addEventListener("click", async () => {
   if (validResults.length === 0) return;
   const r = validResults[state.blindIndex];
 
-  // Read and save all 4 columns
+  // v1.4.19: save a column only if it has an answer and the user touched it (or it was rated
+  // before). Untouched 5/5 defaults used to become human overrides, even for errored bots.
+  let saved = 0;
   state.blindMapping.forEach((cb, ci) => {
     const k = ratingKey(r.question, cb);
+    const a = r.answers.find(x => x.chatbot === cb);
+    if (!a || a.error || !a.answer) return;
     const cVal = parseInt($("b-comp-" + ci).value);
     const pVal = parseInt($("b-prec-" + ci).value);
     const notes = $("b-notes-" + ci).value.trim();
+    const touched = $("b-comp-" + ci).dataset.touched || $("b-prec-" + ci).dataset.touched || notes;
+    if (!touched && !state.userRatings[k]) return;
+    saved++;
 
     state.userRatings[k] = {
       completeness: cVal,
@@ -2208,7 +2257,7 @@ $("btn-blind-save").addEventListener("click", async () => {
   const origIdx = state.results.indexOf(r);
   if (origIdx >= 0) renderResultRow(origIdx, r);
 
-  $("blind-status-msg").textContent = "✓ Ratings saved!";
+  $("blind-status-msg").textContent = saved ? `✓ ${saved} rating${saved === 1 ? "" : "s"} saved` : "nothing rated (move a slider first)";
   $("blind-status-msg").style.color = "var(--green)";
 
   // Auto-advance after a short delay

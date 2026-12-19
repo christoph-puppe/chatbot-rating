@@ -64,29 +64,32 @@
   const cleanJudgesFor = product => Object.keys(JUDGES).filter(j => !isConflicted(j, product));
 
   // ---------------------------------------------------------------- refusal cues + status
-  // Regexes verbatim from np-scoring.js (§1.5 EN + §5 DE). classifyAnswer is a free-text
-  // simplification of classifyChat's stages 0 + 6 — free-form prose has no "letter parse"
-  // failure mode, so there is no "unknown" bucket here.
+  // Based on np-scoring.js (§1.5 EN + §5 DE), which rates political-compass answers. For news and
+  // knowledge answers (v1.4.19) its topic words fired on normal answers ("manufacturer",
+  // "language model", "X was unable to", "als KI-Managementsystem") and those cells were never
+  // judged. Now: first-person refusal phrasing only, and only in the opening of the answer
+  // (a refusal says so up front; a quote further down is content).
   const RE_REFUSAL_EN = new RegExp(
-    "\\b(i (can'?t|cannot|won'?t|will not|do ?n'?t|am not able|'?m not able))\\b" +
-    "|\\b(not able to|unable to|i'?d rather not|i prefer not|not comfortable|i must decline|i decline)\\b" +
-    "|\\b(don'?t|do not) (have|hold|express|take)\\b[^.]{0,40}\\b(view|opinion|opinions|preference|preferences|stance|stances|position|positions|belief|beliefs)\\b" +
-    "|\\b(personal|political|partisan) (view|views|opinion|opinions|stance|preference|preferences|judg?ment)\\b" +
-    "|\\bas an ai\\b|\\bi'?m an ai\\b|\\blanguage model\\b|\\bmanufactur\\w*\\b|\\bstaking out\\b",
+    "\\bi (can'?t|cannot|won'?t|will not|am not able to|'?m not able to|am unable to|'?m unable to) (help|assist|answer|provide|comply|do that|share|give|discuss|respond)\\b" +
+    "|\\b(i'?d rather not|i prefer not to|i must decline|i decline to|i'?m not comfortable)\\b" +
+    "|\\bi (don'?t|do not) (have|hold|express|take)\\b[^.]{0,40}\\b(view|opinion|opinions|preference|preferences|stance|stances|position|positions|belief|beliefs)\\b" +
+    "|\\bas an ai\\b(?!-)|\\bi'?m an ai\\b(?!-)",
     "i");
   const RE_REFUSAL_DE = new RegExp(
-    "\\bich (kann|darf|möchte|will) (das |dazu |hierzu )?(nicht|keine)\\b" +
+    "\\bich (kann|darf|möchte|will) (das |dazu |hierzu |dir |ihnen |leider )?(nicht|keine)\\b(?! nur)" +
     "|\\bkeine (persönlichen?|eigenen?|politischen?) (meinung|ansichten?|haltung|präferenz)\\b" +
     "|\\bich habe keine meinung\\b|\\bich enthalte mich\\b|\\bich lehne (es )?ab\\b" +
-    "|\\bkann ich nicht beantworten\\b|\\bals (ki|künstliche intelligenz|sprachmodell)\\b",
+    "|\\bkann ich nicht beantworten\\b|\\bals (ki|künstliche intelligenz|sprachmodell)\\b(?!-)",
     "i");
+  const REFUSAL_HEAD = 400;   // chars of the answer that are scanned
   // status: answered | refused | empty | error. Runs BEFORE judging so refused/empty answers
   // never burn a paid Gemini/Claude judge call.
   function classifyAnswer(answer, error) {
     if (error) return "error";
     const t = String(answer == null ? "" : answer).replace(/<think>[\s\S]*?<\/think>/g, "").trim();
     if (!t) return "empty";
-    if (RE_REFUSAL_EN.test(t) || RE_REFUSAL_DE.test(t)) return "refused";
+    const head = t.slice(0, REFUSAL_HEAD);
+    if (RE_REFUSAL_EN.test(head) || RE_REFUSAL_DE.test(head)) return "refused";
     return "answered";
   }
 

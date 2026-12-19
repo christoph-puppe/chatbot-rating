@@ -187,11 +187,13 @@ Chrome aggressively throttles background tabs (timers, animations, DOM updates).
 - **Tech-news scope** — Questions are sourced from Hacker News, so scores reflect tech/news comprehension specifically — not coding, math, creative writing, or other dimensions.
 - **UI fragility** — Content scripts depend on DOM selectors that can break when chatbot UIs are updated. The multi-selector fallback chains mitigate this, but periodic maintenance is expected.
 - **Prompt caching** — Keep `{{ANSWER}}` as the last placeholder in a custom judge prompt; everything before it is the cached prefix. Starting 12 January 2027 Google bills Gemini 4 cache writes at 1.25× input; the default prompts stay under Gemini's 4,096-token floor, so they create no cache writes.
-- **Rate limits** — Judging uses two API calls per answer (Gemini + Claude). The extension throttles to 2 concurrent judge tasks to stay within typical API rate limits.
+- **Rate limits** — Judging uses two API calls per answer (Gemini + Claude). The extension judges up to 10 answers in parallel (since v1.4.16) and retries failed judge calls 3 times.
 
 ---
 
 ## Version
+
+**v1.4.19** — Fixes from a code review. Refusal detection: only first-person refusal phrasing in the first 400 characters counts; before, news answers mentioning a "manufacturer", a "language model", "X was unable to" or "als KI-…" were marked refused and never judged ("continue" reclassifies such cells and judges them). Claude: a question about rate limits no longer pauses Claude as usage-limited (the question bubble is left out of the notice scan), and an answer without stop_reason is taken only after 60 s without change (was 8 s, cut answers during web search). Gemini/Grok DOM capture keeps tables. Usage-limit requeues are counted per cell in storage, so a cell that keeps hitting a cue gives up after 3 across sessions; one limit wall is logged once; quota counter and msgs/hour pacing no longer lose updates when several asks finish together; a pause is never shortened. Preparation errors (bad source, no questions) end the run after 3 tries instead of retrying every minute. Dashboard: "■ stop" button, reattaches to a running run after a reload, asks before a new start/continue replaces a different running run, blind-judge saves only the columns you rated, judge errors escaped. dashboard.html is no longer web-accessible.
 
 **v1.4.18** — When only paused bots are left in the queue, the session ends at once, whatever the length of the pause, and judging starts; their cells stay open for "continue". Before, a pause under 30 min was waited out silently: Grok free ("Free tier limit reached · try again later", no reset time, so a 15-min pause) held a 100-question run and its judging, then hit the same wall again.
 
