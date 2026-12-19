@@ -373,10 +373,17 @@ async function runAsking(run, questions) {
   // have open cells. The pick is stored on the run, so a worker restart resumes the same set
   // instead of picking new ones.
   let qis = questions.map((_, qi) => qi);
+  // A bot paused for more than 30 min (usage limit: Claude free tier hours, Grok credits days)
+  // gets no tasks this session; its cells stay open for a later "continue".
+  const cool = await getCooldowns();
+  const usable = CHATBOTS.filter(cb => (cool[cb.id] || 0) - Date.now() <= 30 * 60000);
+  const paused = CHATBOTS.filter(cb => !usable.includes(cb));
+  if (paused.length) send("LOG", { level: "warn", msg: `paused by usage limit, skipped this session: ${paused.map(cb => cb.label + " until " + new Date(cool[cb.id]).toLocaleString([], { weekday: "short", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })).join(", ")}` });
   if (config.sessionQuestions > 0) {
     if (!Array.isArray(run.sessionQis)) {
       const askMap = (await lget(kAsk(runId))) || {};
-      const open = qis.filter(qi => CHATBOTS.some(cb => Array.from({ length: reps }, (_, r) => r).some(r => !askMap[taskKey(qi, cb.id, r)])));
+      // ... and its leftover cells don't make a question "open", so they don't eat the quota.
+      const open = qis.filter(qi => usable.some(cb => Array.from({ length: reps }, (_, r) => r).some(r => !askMap[taskKey(qi, cb.id, r)])));
       run.sessionQis = open.slice(0, config.sessionQuestions);
       await driverPatch({ sessionQis: run.sessionQis });
       send("LOG", { level: "info", msg: `this session: questions ${run.sessionQis.map(q => q + 1).join(", ") || "none"} · ${open.length - run.sessionQis.length} still open after it` });
@@ -385,7 +392,7 @@ async function runAsking(run, questions) {
   }
   const queue = [];
   for (const qi of qis)
-    for (const cb of CHATBOTS)
+    for (const cb of usable)
       for (let rep = 0; rep < reps; rep++) queue.push({ qi, cb, rep });
   await runAskLane(runId, questions, queue, concurrency, config, total, reps);
   await driverPatch({ phase: "judging" });
@@ -410,6 +417,21 @@ async function runAskLane(runId, questions, queue, concurrency, config, total, r
       }
       if (idx === -1) {
         if (!queue.length) return;                        // all done
+        // v1.4.4: only paused products are left and the earliest pause ends more than 30 min from
+        // now (Claude free tier: hours; Grok credits: days). Waiting would hold the session open for
+        // that long, so end it: the cells stay open and "continue a run" asks them later.
+        if (minUntil - now > 30 * 60000) {
+          const left = queue.splice(0, queue.length);
+          const byBot = {};
+          for (const t of left) byBot[t.cb.label] = (byBot[t.cb.label] || 0) + 1;
+          const parts = Object.entries(byBot).map(([label, n]) => {
+            const cb = CHATBOTS.find(c => c.label === label);
+            const until = new Date(cool[cb.id] || 0).toLocaleString([], { weekday: "short", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+            return `${label} ${n} (paused until ${until})`;
+          });
+          send("LOG", { level: "warn", msg: `long usage-limit pause — ending this session, cells left open for "continue": ${parts.join(", ")}` });
+          return;
+        }
         await sleep(Math.min(10000, Math.max(500, minUntil - now)));  // all remaining products cooling
         continue;
       }
@@ -598,12 +620,14 @@ async function finishRun(run, questions) {
   const reps = repsOf(run.config);
   const asked = qi => CHATBOTS.some(cb => askMap[taskKey(qi, cb.id, 0)]);
   const openQ = questions.filter((_, qi) => !asked(qi)).length;
-  await driverPatch({ state: openQ ? "paused" : "done", finished: new Date().toISOString(), sessionQis: null });
+  // cells still missing in questions that were asked (e.g. a bot paused by its usage limit)
+  const openCells = questions.reduce((n, _, qi) => n + (asked(qi) ? CHATBOTS.reduce((k, cb) => k + Array.from({ length: reps }, (_, r) => r).filter(r => !askMap[taskKey(qi, cb.id, r)]).length, 0) : 0), 0);
+  await driverPatch({ state: (openQ || openCells) ? "paused" : "done", finished: new Date().toISOString(), sessionQis: null });
   const run2 = (await lget(K_RUN)) || run;
   // Questions not asked yet (later sessions) are left out of the results instead of empty rows.
   const results = assembleResults(questions, askMap, judgeMap, reps).map((r, qi) => asked(qi) ? r : null);
   send("RESULTS", { results, runMeta: runMetaOf(run2) });
-  if (openQ) send("LOG", { level: "ok", msg: `session complete · ${questions.length - openQ} of ${questions.length} questions done, ${openQ} open · press "⇣ save status" now; next time use "B · continue a run" with that file` });
+  if (openQ || openCells) send("LOG", { level: "ok", msg: `session complete · ${questions.length - openQ} of ${questions.length} questions done, ${openQ} open${openCells ? `, ${openCells} cells open in asked questions` : ""} · press "⇣ save status" now; next time use "B · continue a run" with that file` });
   else send("LOG", { level: "ok", msg: "run complete" });
   stopKeepAlive();
   send("DONE", {});

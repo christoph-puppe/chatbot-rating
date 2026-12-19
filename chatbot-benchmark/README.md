@@ -191,6 +191,8 @@ Chrome aggressively throttles background tabs (timers, animations, DOM updates).
 
 ## Version
 
+**v1.4.4** — Grok: "You've used all your credits · Resets Fri, Dec 25 at 4:48 PM" is detected (toast, also while waiting for the answer) and reported as `rate-limited` with the reset time. The reset-time parser moved to cs-shared.js and now also reads dates ("Dec 25", "25. Dez"). Long pauses: a bot paused for more than 30 min gets no tasks in the session, its open cells don't count against the question quota, and when only paused bots are left the session ends instead of waiting for hours or days; the cells stay open for "continue a run". The final log counts open cells in asked questions too.
+
 **v1.4.3** — Fix for 1.4.2: when "continue" stopped the previous driver, that driver's ask lane ended early and its "phase: judging" write overwrote the restored run, so the session went straight to judging and asked none of the open cells. Run-state writes made by the driver (phase, questions, session pick, finish) are now skipped once it is superseded, also after the read, so they never clobber a restore.
 
 **v1.4.2** — Fix: an old run kept working in the background. "Continue a run" keeps the same run id, so the previous driver (its queue, config and cooldown waits) passed every check and kept asking while the restored run waited for it. Start, continue, re-run and cancel now bump a generation counter; a superseded driver stops at its next step, drops an answer that arrives after it was superseded, its open tabs are closed before the tab list is reset, and the new run takes over at once instead of within a minute.

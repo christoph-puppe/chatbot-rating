@@ -286,9 +286,53 @@
     }
   });
 
+  // ---- Usage-limit reset time (shared by the adapters, v1.4.4) ----
+  // Reads the reset time out of a limit notice: "until 6:40 PM" (claude.ai), "Resets Fri, Dec 25
+  // at 4:48 PM" (grok.com), "bis 21:00 Uhr", "Monday 9 AM", "in 3 hours". Local time of the page.
+  const WD = { sun: 0, sunday: 0, sonntag: 0, mon: 1, monday: 1, montag: 1, tue: 2, tuesday: 2, dienstag: 2,
+    wed: 3, wednesday: 3, mittwoch: 3, thu: 4, thursday: 4, donnerstag: 4, fri: 5, friday: 5, freitag: 5,
+    sat: 6, saturday: 6, samstag: 6 };
+  const MON = { jan: 0, feb: 1, mar: 2, "mär": 2, apr: 3, may: 4, mai: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, okt: 9, nov: 10, dec: 11, dez: 11 };
+  function parseReset(text) {
+    const t = String(text || "");
+    let m = /\bin\s+(\d+)\s*(hours?|stunden?|std|h)\b(?:\s*(?:and|und)?\s*(\d+)\s*(minutes?|minuten?|min|m)\b)?/i.exec(t);
+    if (m) return new Date(Date.now() + (+m[1] * 60 + (+m[3] || 0)) * 60000);
+    m = /\bin\s+(\d+)\s*(minutes?|minuten?|min)\b/i.exec(t);
+    if (m) return new Date(Date.now() + +m[1] * 60000);
+    let h = null, min = 0;
+    m = /\b(\d{1,2})(?:[:.](\d{2}))?\s*([ap])\.?\s?m\.?(?![a-z])/i.exec(t);
+    if (m) { h = (+m[1] % 12) + (m[3].toLowerCase() === "p" ? 12 : 0); min = +m[2] || 0; }
+    else if ((m = /\b([01]?\d|2[0-3])[:.]([0-5]\d)\b/.exec(t))) { h = +m[1]; min = +m[2]; }
+    const d = new Date(); d.setSeconds(0, 0);
+    // explicit date: "Dec 25" / "25. Dez" / "December 25"
+    const md = /\b(jan|feb|m[aä]r|apr|ma[iy]|jun|jul|aug|sep|o[ck]t|nov|de[cz])[a-zä]*\.?\s+(\d{1,2})\b/i.exec(t)
+            || /\b(\d{1,2})\.?\s+(jan|feb|m[aä]r|apr|ma[iy]|jun|jul|aug|sep|o[ck]t|nov|de[cz])[a-zä]*/i.exec(t);
+    if (md) {
+      const [mon, day] = /^\d/.test(md[1]) ? [md[2], md[1]] : [md[1], md[2]];
+      const mi = MON[mon.toLowerCase().slice(0, 3)];
+      if (mi != null) {
+        d.setMonth(mi, +day); d.setHours(h ?? 0, h == null ? 0 : min);
+        if (d.getTime() < Date.now() - 86400000) d.setFullYear(d.getFullYear() + 1);
+        return d;
+      }
+    }
+    if (h == null) return null;
+    d.setHours(h, min);
+    const wm = /\b(sun(?:day)?|mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sonntag|montag|dienstag|mittwoch|donnerstag|freitag|samstag)\b/i.exec(t);
+    if (wm) { const k = wm[1].toLowerCase(), w = WD[k] ?? WD[k.slice(0, 3)]; d.setDate(d.getDate() + ((w - d.getDay() + 7) % 7)); }
+    else if (/\b(tomorrow|morgen)\b/i.test(t)) d.setDate(d.getDate() + 1);
+    if (d.getTime() <= Date.now()) d.setDate(d.getDate() + (wm ? 7 : 1));
+    return d;
+  }
+  /** Error the runner classifies as a rate limit; "[resetsAt=…]" lets it pause until then. */
+  function limitError(notice) {
+    const r = parseReset(notice);
+    return new Error(`rate-limited: ${String(notice).replace(/\s+/g, " ").slice(0, 240)}${r ? ` [resetsAt=${r.toISOString()}]` : ""}`);
+  }
+
   window.__BENCH__ = {
     log, err, sleep, pickOne, waitForSelector, setComposerText, realClick, waitForResponse,
-    snapshotTextLengths, captureResponseUniversal,
+    snapshotTextLengths, captureResponseUniversal, parseReset, limitError,
     adapter: null,
   };
   log("shared utilities loaded");

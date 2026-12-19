@@ -106,6 +106,7 @@
     let text = "", lastChange = Date.now(), lastStatus = "";
     while (Date.now() - tStart < maxWaitMs) {
       await B.sleep(1500);
+      if (!text) { const notice = limitNotice(); if (notice) throw B.limitError(notice); }
       try {
         const nr = await fetch(`/rest/app-chat/conversations/${conv}/response-node`, { credentials: "include" });
         lastStatus = "node " + nr.status;
@@ -159,7 +160,9 @@
   }
 
   // Grok's usage-limit / error notice (toast, alert or dialog) that appears instead of an answer.
-  const LIMIT_RE = /rate limit|you'?ve (hit|reached)|limit (reached|erreicht)|too many (requests|messages)|zu viele|try again (later|in)|später erneut|higher usage limits/i;
+  // 2026-12-19 (paid tier, credits): toast "You've used all your credits · Resets Fri, Dec 25 at
+  // 4:48 PM. Increase usage to keep going." An empty assistant node exists, no text ever comes.
+  const LIMIT_RE = /used all (of )?your credits|out of credits|no credits left|credits (are )?(used up|exhausted|aufgebraucht)|rate limit|you'?ve (hit|reached)|limit (reached|erreicht)|too many (requests|messages)|zu viele|try again (later|in)|später erneut|higher usage limits/i;
   function limitNotice() {
     for (const el of document.querySelectorAll('[data-sonner-toast], [role="alert"], [role="dialog"], [role="alertdialog"]')) {
       const t = (el.innerText || el.textContent || "").trim();
@@ -203,7 +206,7 @@
       while (Date.now() - tSub < 20000) {
         await B.sleep(400);
         const notice = limitNotice();
-        if (notice) throw new Error("rate-limited: " + notice);
+        if (notice) throw B.limitError(notice);
         if (wasSubmitted(question)) { lastDiag = ""; break; }
       }
       if (wasSubmitted(question)) break;
@@ -222,7 +225,7 @@
     }
     if (!wasSubmitted(question)) {
       const notice = limitNotice();
-      if (notice) throw new Error("rate-limited: " + notice);
+      if (notice) throw B.limitError(notice);
       throw new Error(`grok: question not submitted after 3 attempts (${lastDiag})`);
     }
 
@@ -238,7 +241,7 @@
     B.log("grok: waiting for assistant message…");
     // Wait for either the explicit message wrapper or the markdown body
     const msg = await B.waitForSelector([SEL.assistantMsg, SEL.msgBody], { timeoutMs: Math.max(0, maxWaitMs - (Date.now() - tStart)) });
-    if (!msg) throw new Error(`grok: no assistant message appeared (${apiErr})`);
+    if (!msg) { const n = limitNotice(); if (n) throw B.limitError(n); throw new Error(`grok: no assistant message appeared (${apiErr})`); }
 
     B.log("grok: watching for completion…");
     let lastText = "";
@@ -275,7 +278,7 @@
       }
     }
 
-    if (lastText.length < 1) throw new Error(`grok: timeout, response empty (${apiErr})`);
+    if (lastText.length < 1) { const n = limitNotice(); if (n) throw B.limitError(n); throw new Error(`grok: timeout, response empty (${apiErr})`); }
     const ms = Date.now() - tStart;
     B.log(`grok: timeout after ${ms}ms, ${lastText.length} chars`);
     return { answer: lastText, durationMs: ms };

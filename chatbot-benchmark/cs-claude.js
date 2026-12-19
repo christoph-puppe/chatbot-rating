@@ -303,37 +303,8 @@
     return null;
   }
 
-  const WD = { sun: 0, sunday: 0, sonntag: 0, so: 0, mon: 1, monday: 1, montag: 1, mo: 1, tue: 2, tuesday: 2, dienstag: 2, di: 2,
-    wed: 3, wednesday: 3, mittwoch: 3, mi: 3, thu: 4, thursday: 4, donnerstag: 4, do: 4, fri: 5, friday: 5, freitag: 5, fr: 5,
-    sat: 6, saturday: 6, samstag: 6, sa: 6 };
+  const limitError = n => B.limitError(n);
 
-  /** Reset time from the notice text as a Date, or null. Accepts "9 PM", "9:30 pm", "21:00 Uhr", optional weekday, "in 3 hours". */
-  function parseReset(text) {
-    const t = String(text || "");
-    let m = /\bin\s+(\d+)\s*(hours?|stunden?|std|h)\b(?:\s*(?:and|und)?\s*(\d+)\s*(minutes?|minuten?|min|m)\b)?/i.exec(t);
-    if (m) return new Date(Date.now() + (+m[1] * 60 + (+m[3] || 0)) * 60000);
-    m = /\bin\s+(\d+)\s*(minutes?|minuten?|min)\b/i.exec(t);
-    if (m) return new Date(Date.now() + +m[1] * 60000);
-    m = /\b(\d{1,2})(?:[:.](\d{2}))?\s*([ap])\.?\s?m\.?\b/i.exec(t);
-    let h, min;
-    if (m) { h = (+m[1] % 12) + (m[3].toLowerCase() === "p" ? 12 : 0); min = +m[2] || 0; }
-    else {
-      m = /\b([01]?\d|2[0-3])[:.]([0-5]\d)\b/.exec(t);
-      if (!m) return null;
-      h = +m[1]; min = +m[2];
-    }
-    const d = new Date(); d.setSeconds(0, 0); d.setHours(h, min);
-    const wm = /\b(sun(?:day)?|mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sonntag|montag|dienstag|mittwoch|donnerstag|freitag|samstag)\b/i.exec(t);
-    if (wm) { const add = (WD[wm[1].toLowerCase()] - d.getDay() + 7) % 7; d.setDate(d.getDate() + add); }
-    if (/\b(tomorrow|morgen)\b/i.test(t) && !wm) d.setDate(d.getDate() + 1);
-    if (d.getTime() <= Date.now()) d.setDate(d.getDate() + (wm ? 7 : 1));
-    return d;
-  }
-
-  function limitError(notice) {
-    const r = parseReset(notice);
-    return new Error(`rate-limited: ${notice}${r ? ` [resetsAt=${r.toISOString()}]` : ""}`);
-  }
   /** Backup for tabs where the notice does not render: /api/organizations/<org>/usage carries a
    *  message_limit object for free accounts (seen 2026-12-19). Read tolerantly, field names vary. */
   async function apiLimit(org) {
