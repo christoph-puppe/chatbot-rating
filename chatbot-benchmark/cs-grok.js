@@ -103,7 +103,7 @@
       await B.sleep(300);
     }
     if (!conv) return { error: `no /c/<id> url (url=${location.pathname})` };
-    let text = "", lastChange = Date.now(), lastStatus = "";
+    let text = "", lastChange = Date.now(), lastStatus = "", emptyDoneSince = 0;
     while (Date.now() - tStart < maxWaitMs) {
       await B.sleep(1500);
       if (!text) { const notice = limitNotice(); if (notice) throw B.limitError(notice); }
@@ -126,6 +126,16 @@
         const data = await lr.json();
         const resp = (data.responses || []).filter(r => r.sender === "assistant").pop();
         const t = String(resp?.message || "").trim();
+        // Finished assistant response with no text = Grok refused to run (credits used up etc.).
+        if (resp && !t && resp.partial === false && !inflight) {
+          emptyDoneSince = emptyDoneSince || Date.now();
+          const n = limitNotice();
+          if (n) throw B.limitError(n);
+          if (Date.now() - emptyDoneSince > 15000) {
+            const info = Object.fromEntries(Object.entries(resp).filter(([k, v]) => v != null && typeof v !== "object" && k !== "message").slice(0, 12));
+            return { error: `api: assistant response finished empty ${JSON.stringify(info).slice(0, 300)}`, emptyDone: true };
+          }
+        }
         if (t !== text) { text = t; lastChange = Date.now(); }
         const stableFor = Date.now() - lastChange;
         const model = resp ? { model: resp.model || null, thinkingMs: resp.thinkingStartTime && resp.thinkingEndTime ? Date.parse(resp.thinkingEndTime) - Date.parse(resp.thinkingStartTime) : null } : null;
@@ -163,12 +173,31 @@
   // 2026-12-19 (paid tier, credits): toast "You've used all your credits · Resets Fri, Dec 25 at
   // 4:48 PM. Increase usage to keep going." An empty assistant node exists, no text ever comes.
   const LIMIT_RE = /used all (of )?your credits|out of credits|no credits left|credits (are )?(used up|exhausted|aufgebraucht)|rate limit|you'?ve (hit|reached)|limit (reached|erreicht)|too many (requests|messages)|zu viele|try again (later|in)|später erneut|higher usage limits/i;
-  function limitNotice() {
-    for (const el of document.querySelectorAll('[data-sonner-toast], [role="alert"], [role="dialog"], [role="alertdialog"]')) {
+  // Credit notice that may sit in a plain banner instead of a toast: short lines only.
+  const CREDITS_LINE_RE = /used all (of )?your credits|out of credits|no credits left|resets \w{3},? \w{3} \d{1,2}/i;
+  function scanNotice() {
+    for (const el of document.querySelectorAll('[data-sonner-toast], [role="alert"], [role="dialog"], [role="alertdialog"], [role="status"]')) {
       const t = (el.innerText || el.textContent || "").trim();
-      if (t && LIMIT_RE.test(t)) return t.replace(/\s+/g, " ").slice(0, 240);
+      if (t && t.length < 600 && LIMIT_RE.test(t)) return t.replace(/\s+/g, " ").slice(0, 240);
     }
+    const lines = (document.body?.innerText || "").split("\n").map(l => l.trim()).filter(l => l && l.length < 200);
+    const i = lines.findIndex(l => CREDITS_LINE_RE.test(l));
+    if (i >= 0) return lines.slice(i, i + 3).join(" ").slice(0, 240);   // "You've used all your credits" + "Resets …"
     return null;
+  }
+  // v1.4.5: the toast is gone after a few seconds and timers in background tabs are throttled,
+  // so polling missed it and the cell hung for the full maxWait. A MutationObserver (not
+  // throttled like timers) remembers the first notice it sees.
+  let seenNotice = null, lastScan = 0;
+  const noticeObserver = new MutationObserver(() => {
+    if (seenNotice || Date.now() - lastScan < 250) return;
+    lastScan = Date.now();
+    seenNotice = scanNotice();
+    if (seenNotice) B.log(`grok: limit notice seen: ${seenNotice}`);
+  });
+  function limitNotice() {
+    if (!seenNotice) seenNotice = scanNotice();
+    return seenNotice;
   }
 
   async function ask(question, { maxWaitMs = 300000 } = {}) {
@@ -181,6 +210,8 @@
     // the transcript); a Grok limit notice throws "rate-limited: …" so the runner cools down.
     const tStart = Date.now();
     sawGenerating = false;
+    seenNotice = null;
+    try { noticeObserver.observe(document.body, { childList: true, subtree: true, characterData: true }); } catch {}
     let lastDiag = "";
     for (let attempt = 1; attempt <= 3; attempt++) {
       const composer = await B.waitForSelector(SEL.composer, { timeoutMs: 30000 });
@@ -235,6 +266,7 @@
       B.log(`grok: ${api.how} after ${ms}ms, ${api.text.length} chars`);
       return { answer: api.text, durationMs: ms, capture: api.how, model: api.model || null };
     }
+    if (api.emptyDone) { const n = limitNotice(); if (n) throw B.limitError(n); throw new Error(`grok: ${api.error}`); }
     B.log(`grok: api capture failed (${api.error}) — falling back to the DOM`);
     const apiErr = api.error;
 

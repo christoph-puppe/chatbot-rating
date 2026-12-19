@@ -191,6 +191,8 @@ Chrome aggressively throttles background tabs (timers, animations, DOM updates).
 
 ## Version
 
+**v1.4.5** — Grok hung on the credits notice in 1.4.4: the toast disappears after a few seconds and polling in a throttled background tab missed it. A MutationObserver now remembers the first notice, `[role=status]` and plain banner lines ("You've used all your credits", "Resets Fri, Dec 25") count too, and a finished assistant response without text (`partial=false`, nothing in flight) ends the cell after 15 s instead of waiting the full maxWait.
+
 **v1.4.4** — Grok: "You've used all your credits · Resets Fri, Dec 25 at 4:48 PM" is detected (toast, also while waiting for the answer) and reported as `rate-limited` with the reset time. The reset-time parser moved to cs-shared.js and now also reads dates ("Dec 25", "25. Dez"). Long pauses: a bot paused for more than 30 min gets no tasks in the session, its open cells don't count against the question quota, and when only paused bots are left the session ends instead of waiting for hours or days; the cells stay open for "continue a run". The final log counts open cells in asked questions too.
 
 **v1.4.3** — Fix for 1.4.2: when "continue" stopped the previous driver, that driver's ask lane ended early and its "phase: judging" write overwrote the restored run, so the session went straight to judging and asked none of the open cells. Run-state writes made by the driver (phase, questions, session pick, finish) are now skipped once it is superseded, also after the read, so they never clobber a restore.
