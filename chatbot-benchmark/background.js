@@ -511,10 +511,12 @@ async function runAskLane(runId, questions, queue, concurrency, config, total, r
       }
       if (idx === -1) {
         if (!queue.length) return;                        // all done
-        // v1.4.4: only paused products are left and the earliest pause ends more than 30 min from
-        // now (Claude free tier: hours; Grok credits: days). Waiting would hold the session open for
-        // that long, so end it: the cells stay open and "continue a run" asks them later.
-        if (minUntil - now > 30 * 60000) {
+        // v1.4.4: only paused products are left (Claude free tier: hours; Grok credits: days).
+        // v1.4.18: end the session for ANY pause once only paused bots are left, short ones too:
+        // Grok free answers "Free tier limit reached · try again later" with no time, which gave a
+        // 15-min pause that held the whole run (and its judging) and then hit the same wall again.
+        // Other workers' asks still in flight finish first; the cells stay open for "continue".
+        if (minUntil > now) {
           const left = queue.splice(0, queue.length);
           const byBot = {};
           for (const t of left) byBot[t.cb.label] = (byBot[t.cb.label] || 0) + 1;
@@ -523,7 +525,7 @@ async function runAskLane(runId, questions, queue, concurrency, config, total, r
             const until = new Date(cool[cb.id] || 0).toLocaleString([], { weekday: "short", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
             return `${label} ${n} (paused until ${until})`;
           });
-          send("LOG", { level: "warn", msg: `long usage-limit pause — ending this session, cells left open for "continue": ${parts.join(", ")}` });
+          send("LOG", { level: "warn", msg: `only paused bots left — ending this session (judging starts), cells left open for "continue": ${parts.join(", ")}` });
           return;
         }
         await sleep(Math.min(10000, Math.max(500, minUntil - now)));  // all remaining products cooling

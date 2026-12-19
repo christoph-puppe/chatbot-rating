@@ -193,6 +193,8 @@ Chrome aggressively throttles background tabs (timers, animations, DOM updates).
 
 ## Version
 
+**v1.4.18** — When only paused bots are left in the queue, the session ends at once, whatever the length of the pause, and judging starts; their cells stay open for "continue". Before, a pause under 30 min was waited out silently: Grok free ("Free tier limit reached · try again later", no reset time, so a 15-min pause) held a 100-question run and its judging, then hit the same wall again.
+
 **v1.4.17** — Asking heartbeat: when no answer has come in for a minute, the log says what the session waits for ("still asking · Claude 2 in flight (longest 5:12 min, gives up after 7:40) · Grok 12 queued (paused until 00:20)"), so a long wait for slow tabs or a short usage-limit pause no longer looks like a hang.
 
 **v1.4.16** — Judging runs 10 judge tasks in parallel (one shared limit across all questions, each task = Gemini + Claude at once), instead of 2 questions × 2 answers with a 2 s pause after each. Warm-then-fan-out per question stays: each question's first answer warms the cache, the rest follow. Retries back off exponentially with jitter, so parallel 429s do not retry in lockstep.
