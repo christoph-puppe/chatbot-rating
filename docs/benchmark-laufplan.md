@@ -66,7 +66,23 @@ Vor jeder Sitzung wird der Pre-flight im Dashboard ausgefüllt: Modell oder Modu
 
 Jedes Urteil der Judges speichert in `_model` das angeforderte und das tatsächlich gelieferte Modell sowie Thinking-Stufe oder Effort.
 
-Welcher der drei Läufe gerade läuft, hat im Pre-flight noch kein eigenes Feld. Bis es eines gibt, steht der Lauf („Lauf 1 Default“, „Lauf 2 Max“, „Lauf 3 Systemprompt“) im Tarif-Feld, und der Dateiname der Status-Datei nennt ihn ebenfalls.
+Welcher der drei Läufe gerade läuft, hat im Pre-flight noch kein eigenes Feld. Es kommt als Auswahl dazu: `default`, `max`, `sysprompt`. Bis dahin steht der Lauf im Tarif-Feld.
+
+## Sprechende Dateinamen
+
+Heute heißen die Exporte `chatbot-bench-status-<Run-ID>-<Zeitstempel>.json`. Wer drei Läufe mit mehreren Sitzungen im Download-Ordner hat, erkennt daran nicht, welche Datei zu welchem Lauf gehört. Status-Datei, CSV, Bundle und Infografik bekommen deshalb einen Namen aus dem Pre-flight:
+
+```
+chatbot-bench-<Lauf>-<Datum>_chatgpt-<Tarif>-<Modell>-<Stufe>_claude-…_gemini-…_grok-…_<Art>.<Endung>
+```
+
+Beispiel für Lauf 1:
+
+```
+chatbot-bench-default-2026-12-19_chatgpt-free-auto_claude-free-sonnet_gemini-free-auto-low_grok-paid-auto_status.json
+```
+
+Die Teile werden aus den Pre-flight-Feldern gebildet, kleingeschrieben, Leerzeichen und Sonderzeichen werden zu Bindestrichen. Leere Felder fallen weg. Die Run-ID steht nicht mehr im Namen, sie bleibt in der Datei selbst. Uhrzeit hängt nur an, wenn am selben Tag mehrere Exporte derselben Art entstehen.
 
 ## Infografik pro Lauf
 
@@ -80,6 +96,16 @@ Die heutige Infografik besteht aus Ranking, Antwortzeiten und Heatmap. Dazu komm
 Für den Call bietet sich Claude Opus 5.5 an, weil der Schlüssel für den Claude-Judge schon im Dashboard liegt. Der Stil-Prompt soll im Dashboard editierbar sein wie der Judge-Prompt. Das Repository ist öffentlich, deshalb gehört nur eine gekürzte Fassung der Stilregeln als Default ins Repository, nicht der vollständige Skill.
 
 Beim Umbau fällt auch eine Altlast weg: `buildInfographicData()` trägt als Quelle noch fest „Hacker News front page“ ein. Die Quelle muss der Name des Fragenkatalogs sein.
+
+## Vergleich der Läufe: eigene One-Page-App
+
+Den Vergleich zwischen den Läufen macht eine eigene HTML-Datei, getrennt von der Extension. Sie lädt zwei oder mehr Status-Dateien per Datei-Auswahl, läuft komplett im Browser und braucht für den Vergleich selbst keinen API-Schlüssel.
+
+Sie zeigt pro Chatbot die Punktzahl je Lauf mit Konfidenzintervall und die Differenz zu Lauf 1 als Bezugslauf. Dazu kommt pro Frage, wo sich ein Chatbot zwischen den Läufen um mehr als zwei Punkte verändert hat, mit beiden Antworten nebeneinander. Antwortzeit und Antwortlänge je Lauf zeigen, was das Maximum im Tarif kostet. Oben steht der Testaufbau jedes geladenen Laufs aus Pre-flight und `model`, damit sichtbar ist, was sich zwischen den Läufen tatsächlich unterschieden hat.
+
+Die App prüft vor dem Vergleich, ob die Läufe vergleichbar sind: gleicher Fragenkatalog, gleiche Judge-Modelle laut `_model`, gleiche Tarife. Weicht etwas ab, zeigt sie eine Warnung und vergleicht trotzdem. Fragen, die nicht in allen Läufen beantwortet wurden, fallen aus dem Vergleich und werden gezählt.
+
+Eine Zusammenfassung im cp-schreibstil per API-Call ist optional, nach demselben Muster wie bei der Infografik, mit eigenem Schlüssel im Speicher der Seite.
 
 ## Reihenfolge
 
