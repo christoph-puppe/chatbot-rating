@@ -912,6 +912,50 @@ function buildInfographicData() {
   };
 }
 
+// Usage-limit quota per product (v1.4.9): how many answers an account gave before its limit,
+// from the limit log of the service worker (all runs) and of a loaded status file, merged.
+async function collectLimits() {
+  let live = null;
+  try { live = await chrome.runtime.sendMessage({ type: "GET_LIMITS" }); } catch {}
+  const seen = new Set(), log = [];
+  for (const e of [...(state.limitLog || []), ...(live?.limitLog || [])]) {
+    const k = e.bot + "|" + e.hitAt; if (seen.has(k)) continue; seen.add(k); log.push(e);
+  }
+  return { log, usage: live?.usage || state.usage || {} };
+}
+function buildLimitsHtml(limits) {
+  if (!limits) return "";
+  const e = escapeHtml, pf = buildRunManifest().productConfig || {};
+  const t = iso => iso ? new Date(iso).toLocaleString("de-DE", { weekday: "short", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "?";
+  const rows = CHATBOTS.map(cb => {
+    const hits = limits.log.filter(x => x.bot === cb).sort((a, b) => a.hitAt.localeCompare(b.hitAt));
+    const u = limits.usage?.[cb];
+    const tier = hits.at(-1)?.tier || pf[cb]?.plan || "?";
+    if (!hits.length) {
+      const n = u?.count || 0;
+      return `<tr><td>${e(CHATBOT_LABELS[cb])}</td><td>${e(tier)}</td><td>kein Limit erreicht</td><td>${n ? `${u.partial ? "mind. " : ""}${n} Antworten seit ${t(u.since)} ohne Limit` : "—"}</td><td>—</td></tr>`;
+    }
+    const last = hits.at(-1);
+    const nums = hits.map(h => `${h.partial ? "≥ " : ""}${h.answers}`).join(" · ");
+    const win = last.since && last.resetsAt ? `${((Date.parse(last.resetsAt) - Date.parse(last.since)) / 3600000).toFixed(1).replace(".", ",")} h` : "?";
+    return `<tr><td>${e(CHATBOT_LABELS[cb])}</td><td>${e(tier)}</td><td><strong>${nums}</strong> Antworten</td><td>Fenster ≈ ${win}, zuletzt gesperrt ${t(last.hitAt)} bis ${t(last.resetsAt)}</td><td>${e(String(last.notice || "").slice(0, 90))}</td></tr>`;
+  }).join("");
+  return `
+<section class="section">
+  <div class="section-head">
+    <span class="section-icon">◔</span>
+    <span class="section-num">04 — KONTINGENT</span>
+    <span class="section-title">Fragen bis zum Nutzungslimit</span>
+    <span class="section-aside">gezählt von der Extension über alle Läufe</span>
+  </div>
+  <p>Wie viele Antworten ein Account bekommt, bevor der Anbieter sperrt. „≥“ heißt: Die Zählung begann mitten im Fenster, die echte Zahl ist höher. Die Limits richten sich bei mehreren Anbietern nach Verbrauch, nicht nach der Zahl der Fragen; die Werte gelten für die langen Fragen dieses Benchmarks.</p>
+  <table class="setup-table">
+    <thead><tr><th>Chatbot</th><th>Tarif</th><th>bis zum Limit</th><th>Fenster</th><th>Hinweis des Anbieters</th></tr></thead>
+    <tbody>${rows}</tbody>
+  </table>
+</section>`;
+}
+
 // Render the infographic as a standalone HTML document.
 function buildInfographicHtml(data) {
   // Per-chatbot accent shades — all violet-spectrum, distinguishable, harmonious
@@ -1465,6 +1509,7 @@ footer a { color: var(--accent); text-decoration: none; }
     <span><span class="legend-swatch" style="background:transparent; border: 1px dashed var(--border-2)"></span>no answer</span>
   </div>
 </section>
+${buildLimitsHtml(data.limits)}
 
 <footer>
   <p><strong>Method.</strong> ${data.setup.questionSet ? `Questions came from the question set ${escapeHtml(data.setup.questionSet)}` : "Each question was generated from a news headline by Gemini 4 Hydrogen"}, then sent through the actual consumer chat interfaces — not the API — to capture real product behaviour (system prompts, tools, web search). Each answer was classified answered / refused / empty / error; only answered responses were scored 0–10 on completeness and precision by two independent LLM judges (Gemini 4 Neon, Claude Opus 5.5). The <strong>clean</strong> score shown here excludes any judge from the same model family as the product it scores — Gemini does not grade Gemini, Claude does not grade Claude — avoiding self-judging circularity; the raw two-judge average and per-product refusal counts are recorded alongside. Ranges are 95% bootstrap confidence intervals. A human rating, when present, overrides both.</p>
@@ -1480,6 +1525,7 @@ footer a { color: var(--accent); text-decoration: none; }
 
 $("btn-infographic").addEventListener("click", async () => {
   const data = buildInfographicData();
+  if (data) data.limits = await collectLimits();
   if (!data) { log("err", "no results to render"); return; }
   const btn = $("btn-infographic"); btn.disabled = true;
   try {
@@ -1854,6 +1900,7 @@ function showStatusResults(snap) {
   if (!results.some(Boolean)) return;
   state.results = results;
   state.questions = qs;
+  state.limitLog = snap.limitLog || null; state.usage = snap.usage || null;
   state.runMeta = {
     runId: run.runId, methodsVersion: run.methodsVersion || null, extVersion: snap.extVersion || null,
     questionSetSha256: run.questionSetSha256 || null, reps, source: run.config?.source || null,

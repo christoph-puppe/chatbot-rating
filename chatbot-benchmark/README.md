@@ -191,6 +191,8 @@ Chrome aggressively throttles background tabs (timers, animations, DOM updates).
 
 ## Version
 
+**v1.4.9** — Infographic: new section "04 — Kontingent" shows per chatbot how many answers the account got before its usage limit (all measured windows, "≥" when counting began mid-window), the window length, the block period and the provider's notice; bots without a hit show their answers so far. Data: the service worker's limit log (all runs) merged with the loaded status file's `limitLog`. The 2026-12-19 hits (Claude free ≥ 40, Grok paid ≥ 51), derived from that day's status files, are seeded once into an empty log.
+
 **v1.4.8** — Free-tier quota measurement: the extension counts each product's answers since its last usage-limit reset (`cb_usage_<bot>`, survives runs). When the limit hits, it logs "<Bot>: usage limit after N answers since … · blocked until … · window ≈ X h" and stores the entry in `cb_limit_log`, exported as `limitLog` in every status file. The first window after installing is seeded from the current run's answers since the bot's last pause, otherwise marked partial.
 
 **v1.4.6** — When one cell hits a bot's usage limit, the bot's other asks in flight are cut short (their tabs closed) and requeued without counting, instead of each running into the same wall for the full maxWait.

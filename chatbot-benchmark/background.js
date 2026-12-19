@@ -87,13 +87,31 @@ chrome.runtime.onConnect.addListener(port => {
 });
 
 // MV3 lifecycle — rehydrate an interrupted run even with no dashboard open.
-chrome.runtime.onInstalled.addListener(() => { ensureAlarm(); resumeIfNeeded(); });
+chrome.runtime.onInstalled.addListener(() => { ensureAlarm(); resumeIfNeeded(); seedLimitLog(); });
+// Limit hits from 2026-12-19, before the extension measured them, derived from that day's status
+// files (askedAt of the answers, reset time from the notice). Partial: earlier answers had no
+// timestamp, so the counts are lower bounds. Added once, only to an empty log.
+async function seedLimitLog() {
+  if (((await lget(K_LIMIT_LOG)) || []).length) return;
+  await lset(K_LIMIT_LOG, [
+    { bot: "claude", tier: "free", partial: true, derived: true, hitAt: "2026-12-19T13:40:00Z", answers: 40, since: "2026-12-19T13:05:40Z",
+      resetsAt: "2026-12-19T17:40:00Z", notice: "You are out of free messages until 6:40 PM" },
+    { bot: "grok", tier: "paid", partial: true, derived: true, hitAt: "2026-12-19T15:15:00Z", answers: 51, since: "2026-12-19T13:05:46Z",
+      resetsAt: "2026-12-25T15:48:00Z", notice: "You've used all your credits · Resets Fri, Dec 25 at 4:48 PM" },
+  ]);
+}
 chrome.runtime.onStartup.addListener(() => { ensureAlarm(); resumeIfNeeded(); });
 chrome.alarms.onAlarm.addListener(a => { if (a.name === "cb-tick") resumeIfNeeded(); });
 ensureAlarm();
 
 // One-shot request from the dashboard: snapshot of the current run, any time (mid-run too).
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  if (msg?.type === "GET_LIMITS") {   // limit log + current counters, also with no run in storage
+    (async () => ({ limitLog: (await lget(K_LIMIT_LOG)) || [],
+      usage: Object.fromEntries(await Promise.all(CHATBOTS.map(async c => [c.id, (await lget(kUsage(c.id))) || null]))) }))()
+      .then(sendResponse, e => sendResponse({ error: String(e?.message || e) }));
+    return true;
+  }
   if (msg?.type !== "EXPORT_STATE") return;
   exportState().then(sendResponse, e => sendResponse({ error: String(e?.message || e) }));
   return true;   // async response
@@ -721,6 +739,7 @@ async function exportState() {
     run: { ...run, config: stripKeys(run.config) },
     qMap: qMap || {}, askMap: askMap || {}, judgeMap: judgeMap || {},
     limitLog: (await lget(K_LIMIT_LOG)) || [],
+    usage: Object.fromEntries(await Promise.all(CHATBOTS.map(async c => [c.id, (await lget(kUsage(c.id))) || null]))),
   };
 }
 

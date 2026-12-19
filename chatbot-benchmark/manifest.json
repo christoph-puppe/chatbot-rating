@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Chatbot Product Benchmark",
-  "version": "1.4.8",
+  "version": "1.4.9",
   "description": "Benchmark consumer chatbot products (Claude, ChatGPT, Gemini, Grok) on real news questions, judged by Gemini 4 Neon + Claude Opus 5.5.",
   "permissions": [
     "storage",
