@@ -173,6 +173,46 @@ async function loadProductConfig() {
 // Which of the planned runs this is (docs/benchmark-laufplan.md). Stored in every bot's entry so it
 // travels with the per-answer pre-flight, the run manifest and the status file.
 const RUN_VARIANTS = { default: "Lauf 1 · Default", max: "Lauf 2 · Max im Tarif", sysprompt: "Lauf 3 · Default + Systemprompt" };
+// Choosing a run fills the per-bot fields with the settings the run plan expects (as researched
+// 2026-12-19). They stay editable: correct them to what the UI actually shows on the day.
+const RUN_CI_TEXT = "Deine Antwort wird mit Fable, GPT 6 und Gemini kontrolliert.";
+const DEFAULT_SETTINGS = {
+  claude:  { modelLabel: "Sonnet 5.5", level: "default", search: "on" },
+  chatgpt: { modelLabel: "Auto (GPT-6 Luna)", level: "auto", search: "unknown" },
+  gemini:  { modelLabel: "Auto", level: "Low", search: "unknown" },
+  grok:    { modelLabel: "Auto", level: "auto", search: "unknown" },
+};
+const RUN_PRESETS = {
+  default: DEFAULT_SETTINGS,
+  sysprompt: DEFAULT_SETTINGS,
+  max: {
+    claude:  { modelLabel: "Sonnet 5.5", level: "Extended Thinking", search: "on" },
+    chatgpt: { modelLabel: "Thinking", level: "Thinking", search: "unknown" },
+    gemini:  { modelLabel: "Auto", level: "High", search: "unknown" },
+    grok:    { modelLabel: "Expert (Grok 4.7)", level: "Expert", search: "unknown" },
+  },
+};
+const PRESET_PLAN = { claude: "free", chatgpt: "free", gemini: "free", grok: "paid" };
+function applyRunPreset(run) {
+  const preset = RUN_PRESETS[run]; if (!preset) return;
+  for (const cb of CHATBOTS) {
+    const p = preset[cb];
+    $(`pf-${cb}-model`).value = p.modelLabel;
+    $(`pf-${cb}-level`).value = p.level;
+    $(`pf-${cb}-search`).value = p.search;
+    $(`pf-${cb}-memoff`).checked = true;
+    if (!$(`pf-${cb}-plan`).value.trim()) $(`pf-${cb}-plan`).value = PRESET_PLAN[cb];
+  }
+  const ci = $("pf-ci");
+  if (run === "sysprompt" && !ci.value.trim()) ci.value = RUN_CI_TEXT;
+  if (run !== "sysprompt") ci.value = "";
+  // brief highlight so the change is visible
+  document.querySelectorAll("#preflight-body input, #preflight-body select").forEach(el => {
+    el.style.transition = "box-shadow .2s"; el.style.boxShadow = "0 0 0 2px oklch(0.7 0.18 300 / .6)";
+    setTimeout(() => { el.style.boxShadow = ""; }, 900);
+  });
+  log("info", `pre-flight: preset "${RUN_VARIANTS[run]}" filled in · check each field against the chatbot's UI`);
+}
 async function saveProductConfig() {
   const pc = {};
   const run = $("pf-run")?.value || "";
@@ -218,6 +258,7 @@ function renderPreflight() {
       <input id="pf-${cb}-lang" placeholder="lang" value="${pfEsc(c.uiLang || "en")}" class="pf-lang">
     </div>`;
   }).join("");
+  $("pf-run").addEventListener("change", e => applyRunPreset(e.target.value));   // before the save listener
   body.querySelectorAll("input,select").forEach(el => el.addEventListener("change", saveProductConfig));
 }
 loadProductConfig();
@@ -1796,6 +1837,36 @@ function resumeSummary() {
   $("resume-summary").classList.remove("hidden");
 }
 
+// A loaded status shows its results right away, so table, exports, infographic and blind judge
+// work without continuing the run. Same assembly as the service worker's assembleResults.
+function showStatusResults(snap) {
+  const run = snap.run || {}, qs = run.questions || [], reps = Math.max(1, Math.min(3, run.config?.reps || 1));
+  const askMap = snap.askMap || {}, judgeMap = snap.judgeMap || {};
+  const results = qs.map((q, qi) => {
+    const answers = [];
+    for (const cb of CHATBOTS) for (let rep = 0; rep < reps; rep++) {
+      const key = `${qi}:${cb}:${rep}`, ar = askMap[key]; if (!ar) continue;
+      const sc = judgeMap[key] || { gemini: null, claude: null };
+      answers.push({ ...ar, scores: { gemini: sc.gemini, claude: sc.claude }, errored: sc.errored });
+    }
+    return answers.length ? { question: q.question, reference: q.reference, name: q.name, article: q.article, answers } : null;
+  });
+  if (!results.some(Boolean)) return;
+  state.results = results;
+  state.questions = qs;
+  state.runMeta = {
+    runId: run.runId, methodsVersion: run.methodsVersion || null, extVersion: snap.extVersion || null,
+    questionSetSha256: run.questionSetSha256 || null, reps, source: run.config?.source || null,
+    msgsPerHour: run.config?.msgsPerHour || 0, judgeConflictPolicy: "cross-family-clean+raw",
+    productConfig: run.config?.productConfig || null, questionSetName: run.config?.questionSetName || null,
+    started: run.started || null, finished: run.finished || null,
+  };
+  $("results-body").innerHTML = "";
+  state.results.forEach((r, i) => { if (r) renderResultRow(i, r); });
+  // rejudge / re-run transient act on the service worker's run, which is not this file until ② continue
+  ["btn-export", "btn-infographic", "btn-export-questions", "btn-export-bundle", "btn-blind-judge"].forEach(id => $(id)?.classList.remove("hidden"));
+  log("ok", `status shows ${results.filter(Boolean).length} questions with answers · exports and infographic work now, ② continue runs the open cells`);
+}
 $("status-file").addEventListener("change", async (e) => {
   const f = e.target.files?.[0]; e.target.value = "";
   if (!f) return;
@@ -1805,6 +1876,7 @@ $("status-file").addEventListener("change", async (e) => {
   state.pendingStatus = snap;
   state.pendingStatusName = f.name;
   $("btn-resume").disabled = false;
+  showStatusResults(snap);
   resumeSummary();
   log("info", `status loaded (${f.name}) — check the summary, then press ② continue`);
 });

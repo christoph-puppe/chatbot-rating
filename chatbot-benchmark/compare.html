@@ -18,6 +18,9 @@
   --up: oklch(0.78 0.14 160);
   --down: oklch(0.72 0.16 25);
   --warn: oklch(0.82 0.13 85);
+  --run0: #338ced; --run1: #e76624; --run2: #00a888;
+  --grid: oklch(0.95 0.005 280 / 0.08);
+  --neg: #eb6263; --pos: #338ced; --mid: #383838;
   --sans: 'Inter', system-ui, sans-serif;
   --mono: 'JetBrains Mono', ui-monospace, monospace;
 }
@@ -54,6 +57,26 @@ summary .num { margin-right: 6px; }
 .answer { background: var(--elev2); border: 1px solid var(--b1); border-radius: 8px; padding: 12px; font-size: 12px; white-space: pre-wrap; color: var(--t2); max-height: 420px; overflow: auto; }
 .answer h3 { font: 500 10px var(--mono); letter-spacing: 1px; text-transform: uppercase; color: var(--t3); margin-bottom: 6px; }
 .hidden { display: none; }
+svg { display: block; width: 100%; height: auto; overflow: visible; }
+svg text { font: 11px var(--mono); fill: var(--t3); }
+svg text.bot { font: 600 12px var(--sans); fill: var(--t1); }
+svg text.val { fill: var(--t2); }
+svg .gridl { stroke: var(--grid); stroke-width: 1; }
+svg .zero { stroke: var(--t3); stroke-width: 1; stroke-dasharray: 3 3; }
+svg [data-tip] { cursor: default; }
+.legend { display: flex; flex-wrap: wrap; gap: 16px; font-size: 12px; color: var(--t2); margin-bottom: 10px; }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; vertical-align: -1px; }
+.legend i.ring { background: transparent !important; border: 2px solid var(--t3); }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+.tile { background: var(--elev2); border: 1px solid var(--b1); border-radius: 10px; padding: 14px 16px; }
+.tile .k { font: 500 10px var(--mono); letter-spacing: 1px; text-transform: uppercase; color: var(--t3); }
+.tile .v { font-size: 22px; font-weight: 600; margin: 4px 0 2px; color: var(--t1); }
+.tile .d { font-size: 12px; color: var(--t2); }
+.tile .runmark { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+@media (max-width: 1000px) { .grid2 { grid-template-columns: 1fr; } }
+#tip { position: fixed; pointer-events: none; z-index: 10; background: oklch(0.2 0.02 280); border: 1px solid var(--b2); border-radius: 8px; padding: 8px 10px; font-size: 12px; color: var(--t1); max-width: 380px; white-space: pre-line; box-shadow: 0 6px 24px oklch(0 0 0 / .4); display: none; }
+.heatwrap { max-height: 720px; overflow: auto; }
 #log { font: 11px var(--mono); color: var(--t3); margin-top: 10px; white-space: pre-wrap; }
 </style>
 </head>
@@ -74,7 +97,16 @@ summary .num { margin-right: 6px; }
   </section>
 
   <div id="out" class="hidden">
+    <section class="section"><h2>Auf einen Blick</h2><div id="tiles" class="tiles"></div></section>
     <section class="section" id="checks-sec"><h2>Vergleichbarkeit</h2><div id="checks"></div></section>
+    <section class="section"><h2>Score je Chatbot und Lauf · 95-%-Intervall</h2><div id="legend-a" class="legend"></div><div id="chart-score"></div></section>
+    <div class="grid2">
+      <section class="section"><h2>Veränderung zum Bezugslauf · gepaart</h2><div id="legend-b" class="legend"></div><div id="chart-delta"></div></section>
+      <section class="section"><h2>Qualität gegen Antwortzeit</h2><div id="legend-c" class="legend"></div><div id="chart-scatter"></div></section>
+    </div>
+    <section class="section"><h2>Veränderung pro Frage</h2>
+      <div class="controls" style="margin-bottom:10px"><label>Lauf <select id="heat-run"></select></label><label>sortiert <select id="heat-sort"><option value="abs">nach größter Veränderung</option><option value="order">in Katalog-Reihenfolge</option></select></label></div>
+      <div class="legend" id="legend-e"></div><div class="heatwrap" id="chart-heat"></div></section>
     <section class="section"><h2>Testaufbau pro Lauf</h2><div id="setup"></div></section>
     <section class="section"><h2>Qualität · sauberer Score 0–10 auf gemeinsamen Fragen</h2><div id="scores"></div>
       <p class="small" style="margin-top:10px">Score ohne Judge aus derselben Modellfamilie. Δ ist die gepaarte Differenz zum Bezugslauf über dieselben Fragen, in Klammern das 95-%-Bootstrap-Intervall. Schließt das Intervall die Null ein, ist der Unterschied mit diesen Fragen nicht belegt.</p></section>
@@ -87,6 +119,7 @@ summary .num { margin-right: 6px; }
     </section>
   </div>
 </div>
+<div id="tip"></div>
 <script src="cr-methods.js"></script>
 <script src="summary-prompt.js"></script>
 <script src="compare.js"></script>

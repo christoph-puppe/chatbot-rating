@@ -60,7 +60,8 @@ function cell(run, q, bot) {
   const clean = M.cleanJudgesFor(bot);
   const scored = as.filter(a => statusOf(a) === "answered").map(a => ({ a, v: mean(clean.map(j => avgScore(a.scores?.[j])).filter(x => x !== null)) })).filter(x => x.v !== null);
   if (!scored.length) return null;
-  return { score: mean(scored.map(x => x.v)), ms: mean(scored.map(x => x.a.durationMs).filter(Number.isFinite)), len: mean(scored.map(x => (x.a.answer || "").length)), answer: scored[0].a.answer || "" };
+  const parts = k => mean(scored.flatMap(x => clean.map(j => x.a.scores?.[j]?.[k]).filter(v => typeof v === "number")));
+  return { score: mean(scored.map(x => x.v)), comp: parts("completeness"), prec: parts("precision"), ms: mean(scored.map(x => x.a.durationMs).filter(Number.isFinite)), len: mean(scored.map(x => (x.a.answer || "").length)), answer: scored[0].a.answer || "" };
 }
 
 const modelLabel = m => {
@@ -107,6 +108,8 @@ function analyse() {
         delta = M.summarizeValues(diffs.map(v => [v, 1]), 1000, M.ciSeedFor(bot + r.file));
       }
       return { run: r, mean: sum?.estimate ?? null, ci: sum?.ci95 ?? null, delta,
+        comp: mean(cells.map(c => c.comp).filter(v => v != null)), prec: mean(cells.map(c => c.prec).filter(v => v != null)),
+        hi: scores.length ? scores.filter(v => v >= 8).length / scores.length : null,
         ms: median(cells.map(c => c.ms).filter(Number.isFinite)), len: median(cells.map(c => c.len)) };
     });
     per[bot] = { common, excluded: allQ.size - common.length, byRun };
@@ -138,6 +141,7 @@ function render() {
   $("out").classList.remove("hidden");
   const A = analyse();
   const warn = checks();
+  renderCharts(A);
   $("checks").innerHTML = warn.length ? warn.map(w => `<div class="warn">${w}</div>`).join("") : `<p>Fragenkatalog, Judges und Tarife stimmen in allen geladenen Läufen überein.</p>`;
 
   // setup
@@ -232,4 +236,174 @@ $("btn-export").addEventListener("click", () => {
   a.href = URL.createObjectURL(new Blob([html], { type: "text/html;charset=utf-8" }));
   a.download = `chatbot-bench-compare-${keys}-${new Date().toISOString().slice(0, 10)}.html`;
   a.click(); URL.revokeObjectURL(a.href);
+});
+
+
+// ---------------------------------------------------------------- charts (SVG, hover via data-tip)
+// Runs are the series: colour follows the run (its position in the loaded list), never the reference
+// choice. Chatbots sit on the axis, so their identity is carried by position and label.
+const runColor = r => `var(--run${runs.indexOf(r) % 3})`;
+const tipAttr = t => `data-tip="${esc(t)}"`;
+const svgOpen = (w, h) => `<svg viewBox="0 0 ${w} ${h}" role="img">`;
+function legendRuns(id, list, extra = "") {
+  $(id).innerHTML = list.map(r => `<span><i style="background:${runColor(r)}"></i>${esc(r.label)}</span>`).join("") + extra;
+}
+
+function renderCharts(A) {
+  renderTiles(A);
+  renderScoreChart(A);
+  renderDeltaChart(A);
+  renderScatter(A);
+  const sel = $("heat-run"), keep = sel.value;
+  sel.innerHTML = A.others.map(r => `<option value="${runs.indexOf(r)}">${esc(r.label)}</option>`).join("");
+  if ([...sel.options].some(o => o.value === keep)) sel.value = keep;
+  renderHeat(A);
+}
+
+function renderTiles(A) {
+  const tiles = [];
+  for (const r of A.others) {
+    const rows = BOTS.map(b => ({ b, x: A.per[b].byRun.find(x => x.run === r), ref: A.per[b].byRun.find(x => x.run === A.ref) })).filter(o => o.x?.delta);
+    if (!rows.length) continue;
+    const best = rows.reduce((a, o) => o.x.delta.estimate > a.x.delta.estimate ? o : a);
+    const worst = rows.reduce((a, o) => o.x.delta.estimate < a.x.delta.estimate ? o : a);
+    const sig = rows.filter(o => o.x.delta.ci95[0] > 0 || o.x.delta.ci95[1] < 0);
+    const dt = rows.map(o => (o.x.ms != null && o.ref.ms != null) ? o.x.ms - o.ref.ms : null).filter(v => v != null);
+    const mark = `<span class="runmark" style="background:${runColor(r)}"></span>`;
+    tiles.push(`<div class="tile"><div class="k">${mark}${esc(r.label)} · größter Zugewinn</div><div class="v ${best.x.delta.estimate > 0 ? "up" : ""}">${LABEL[best.b]} ${sign(best.x.delta.estimate)}</div><div class="d">Intervall ${sign(best.x.delta.ci95[0])} bis ${sign(best.x.delta.ci95[1])}</div></div>`);
+    tiles.push(`<div class="tile"><div class="k">${mark}${esc(r.label)} · belegte Veränderungen</div><div class="v">${sig.length} von ${rows.length}</div><div class="d">${sig.length ? sig.map(o => `${LABEL[o.b]} ${sign(o.x.delta.estimate)}`).join(", ") : "Kein Intervall schließt die Null aus."}</div></div>`);
+    tiles.push(`<div class="tile"><div class="k">${mark}${esc(r.label)} · schwächster Chatbot</div><div class="v ${worst.x.delta.estimate < 0 ? "down" : ""}">${LABEL[worst.b]} ${sign(worst.x.delta.estimate)}</div><div class="d">Antwortzeit im Mittel ${dt.length ? sign(mean(dt) / 1000).replace(".", ",") + " s" : "–"} gegenüber ${esc(A.ref.label)}</div></div>`);
+  }
+  $("tiles").innerHTML = tiles.join("") || `<p>Keine gemeinsamen Fragen.</p>`;
+}
+
+function renderScoreChart(A) {
+  legendRuns("legend-a", runs);
+  const all = BOTS.flatMap(b => A.per[b].byRun.filter(x => x.ci).flatMap(x => x.ci));
+  if (!all.length) { $("chart-score").innerHTML = ""; return; }
+  const lo = Math.max(0, Math.floor(Math.min(...all)) - 0.5), hi = 10;
+  const W = 1100, L = 100, R = 30, rowH = 22 + runs.length * 16, T = 26, H = T + BOTS.length * rowH + 10;
+  const x = v => L + (v - lo) / (hi - lo) * (W - L - R);
+  let g = svgOpen(W, H);
+  for (let t = Math.ceil(lo); t <= hi; t++) g += `<line class="gridl" x1="${x(t)}" x2="${x(t)}" y1="${T - 6}" y2="${H - 6}"/><text x="${x(t)}" y="${T - 12}" text-anchor="middle">${t}</text>`;
+  BOTS.forEach((b, bi) => {
+    const y0 = T + bi * rowH + 12;
+    g += `<text class="bot" x="0" y="${y0 + (runs.length - 1) * 8 + 4}">${LABEL[b]}</text>`;
+    A.per[b].byRun.forEach((p, ri) => {
+      if (p.mean == null) return;
+      const y = y0 + ri * 16, c = runColor(p.run);
+      const tip = `${LABEL[b]} · ${p.run.label}\nScore ${f2(p.mean)} (Intervall ${f2(p.ci[0])}–${f2(p.ci[1])})\nVollständigkeit ${f2(p.comp)} · Präzision ${f2(p.prec)}\n${p.hi != null ? Math.round(p.hi * 100) : "–"} % der Fragen ab 8 Punkten\n${A.per[b].common.length} gemeinsame Fragen`;
+      g += `<g ${tipAttr(tip)}><rect x="${L}" y="${y - 8}" width="${W - L - R}" height="16" fill="transparent"/>
+        <line x1="${x(p.ci[0])}" x2="${x(p.ci[1])}" y1="${y}" y2="${y}" stroke="${c}" stroke-width="2" stroke-linecap="round"/>
+        <circle cx="${x(p.mean)}" cy="${y}" r="5.5" fill="${c}" stroke="var(--bg)" stroke-width="2"/>
+        <text class="val" x="${x(p.ci[1]) + 8}" y="${y + 4}">${f2(p.mean)}</text></g>`;
+    });
+  });
+  $("chart-score").innerHTML = g + "</svg>";
+}
+
+function renderDeltaChart(A) {
+  legendRuns("legend-b", A.others, `<span><i style="background:var(--t3)"></i>Intervall schließt 0 aus</span><span><i class="ring"></i>nicht belegt</span>`);
+  const ds = BOTS.flatMap(b => A.per[b].byRun.filter(x => x.delta).flatMap(x => x.delta.ci95));
+  if (!ds.length) { $("chart-delta").innerHTML = ""; return; }
+  const m = Math.max(0.5, ...ds.map(Math.abs)) * 1.1;
+  const W = 540, L = 80, R = 20, rowH = 18 + A.others.length * 16, T = 26, H = T + BOTS.length * rowH + 10;
+  const x = v => L + (v + m) / (2 * m) * (W - L - R);
+  const step = m > 2 ? 1 : m > 1 ? 0.5 : 0.25;
+  let g = svgOpen(W, H);
+  for (let t = -Math.floor(m / step) * step; t <= m; t += step) g += `<line class="${Math.abs(t) < 1e-9 ? "zero" : "gridl"}" x1="${x(t)}" x2="${x(t)}" y1="${T - 6}" y2="${H - 6}"/><text x="${x(t)}" y="${T - 12}" text-anchor="middle">${sign(t).replace(".00", "")}</text>`;
+  BOTS.forEach((b, bi) => {
+    const y0 = T + bi * rowH + 12;
+    g += `<text class="bot" x="0" y="${y0 + (A.others.length - 1) * 8 + 4}">${LABEL[b]}</text>`;
+    A.others.forEach((r, ri) => {
+      const p = A.per[b].byRun.find(z => z.run === r);
+      if (!p?.delta) return;
+      const y = y0 + ri * 16, c = runColor(r), d = p.delta, sigd = d.ci95[0] > 0 || d.ci95[1] < 0;
+      const tip = `${LABEL[b]} · ${r.label} gegen ${A.ref.label}\nΔ ${sign(d.estimate)} (Intervall ${sign(d.ci95[0])} bis ${sign(d.ci95[1])})\n${sigd ? "Das Intervall schließt die Null aus." : "Mit diesen Fragen nicht belegt."}`;
+      g += `<g ${tipAttr(tip)}><rect x="${L}" y="${y - 8}" width="${W - L - R}" height="16" fill="transparent"/>
+        <line x1="${x(d.ci95[0])}" x2="${x(d.ci95[1])}" y1="${y}" y2="${y}" stroke="${c}" stroke-width="2" stroke-linecap="round"/>
+        <circle cx="${x(d.estimate)}" cy="${y}" r="5.5" fill="${sigd ? c : "var(--bg)"}" stroke="${c}" stroke-width="2"/></g>`;
+    });
+  });
+  $("chart-delta").innerHTML = g + "</svg>";
+}
+
+function renderScatter(A) {
+  legendRuns("legend-c", runs, `<span style="color:var(--t3)">Linien verbinden die Läufe eines Chatbots</span>`);
+  const pts = BOTS.flatMap(b => A.per[b].byRun.filter(p => p.mean != null && p.ms != null).map(p => ({ b, p })));
+  if (!pts.length) { $("chart-scatter").innerHTML = ""; return; }
+  const W = 540, H = 340, L = 44, R = 70, T = 16, B = 36;
+  const xs = pts.map(o => o.p.ms / 1000), ys = pts.map(o => o.p.mean);
+  const x0 = 0, x1 = Math.max(...xs) * 1.1, y0 = Math.max(0, Math.floor(Math.min(...ys)) - 0.5), y1 = 10;
+  const X = v => L + (v - x0) / (x1 - x0) * (W - L - R), Y = v => T + (y1 - v) / (y1 - y0) * (H - T - B);
+  let g = svgOpen(W, H);
+  const xt = x1 > 120 ? 30 : x1 > 40 ? 10 : 5;
+  for (let t = 0; t <= x1; t += xt) g += `<line class="gridl" x1="${X(t)}" x2="${X(t)}" y1="${T}" y2="${H - B}"/><text x="${X(t)}" y="${H - B + 16}" text-anchor="middle">${t}</text>`;
+  for (let t = Math.ceil(y0); t <= y1; t++) g += `<line class="gridl" x1="${L}" x2="${W - R}" y1="${Y(t)}" y2="${Y(t)}"/><text x="${L - 8}" y="${Y(t) + 4}" text-anchor="end">${t}</text>`;
+  g += `<text x="${(L + W - R) / 2}" y="${H - 4}" text-anchor="middle">Median Antwortzeit in Sekunden</text>`;
+  for (const b of BOTS) {
+    const ps = A.per[b].byRun.filter(p => p.mean != null && p.ms != null);
+    if (ps.length > 1) g += `<polyline points="${ps.map(p => `${X(p.ms / 1000)},${Y(p.mean)}`).join(" ")}" fill="none" stroke="var(--t3)" stroke-width="1" stroke-opacity=".6"/>`;
+  }
+  for (const { b, p } of pts) {
+    const tip = `${LABEL[b]} · ${p.run.label}\nScore ${f2(p.mean)}\nMedian ${(p.ms / 1000).toFixed(1)} s · ${p.len != null ? Math.round(p.len).toLocaleString("de-DE") : "–"} Zeichen`;
+    g += `<g ${tipAttr(tip)}><circle cx="${X(p.ms / 1000)}" cy="${Y(p.mean)}" r="12" fill="transparent"/><circle cx="${X(p.ms / 1000)}" cy="${Y(p.mean)}" r="5.5" fill="${runColor(p.run)}" stroke="var(--bg)" stroke-width="2"/></g>`;
+  }
+  // one name per chatbot, beside its reference-run point; names that would collide are pushed apart
+  const labels = BOTS.map(b => {
+    const p = A.per[b].byRun.find(z => z.run === A.ref && z.mean != null && z.ms != null) || A.per[b].byRun.find(z => z.mean != null && z.ms != null);
+    return p ? { b, x: X(p.ms / 1000) + 10, y: Y(p.mean) + 4, py: Y(p.mean) } : null;
+  }).filter(Boolean).sort((a, b) => a.y - b.y);
+  for (let i = 1; i < labels.length; i++)
+    for (let j = 0; j < i; j++)
+      if (Math.abs(labels[i].x - labels[j].x) < 70 && labels[i].y - labels[j].y < 15) labels[i].y = labels[j].y + 15;
+  for (const l of labels) {
+    if (Math.abs(l.y - 4 - l.py) > 6) g += `<line x1="${l.x - 8}" y1="${l.py}" x2="${l.x - 2}" y2="${l.y - 4}" stroke="var(--t3)" stroke-width="1"/>`;
+    g += `<text class="bot" x="${l.x}" y="${l.y}">${LABEL[l.b]}</text>`;
+  }
+  $("chart-scatter").innerHTML = g + "</svg>";
+}
+
+// Diverging colour for a per-question difference: red below zero, blue above, grey at zero.
+const divColor = d => {
+  const t = Math.min(1, Math.abs(d) / 4);
+  return `color-mix(in oklab, ${d < 0 ? "var(--neg)" : "var(--pos)"} ${Math.round(15 + 85 * t)}%, var(--mid))`;
+};
+function renderHeat(A) {
+  const r = runs[+$("heat-run").value] || A.others[0];
+  if (!r) { $("chart-heat").innerHTML = ""; return; }
+  $("legend-e").innerHTML = `<span><i style="background:${divColor(-4)}"></i>schlechter als ${esc(A.ref.label)}</span><span><i style="background:${divColor(0)}"></i>gleich</span><span><i style="background:${divColor(4)}"></i>besser</span><span><i class="ring"></i>nicht in beiden Läufen beantwortet</span>`;
+  const qs = [...new Set([...A.ref.answers.keys(), ...r.answers.keys()])];
+  const rows = qs.map((q, i) => {
+    const ds = BOTS.map(b => { const c0 = cell(A.ref, q, b), c1 = cell(r, q, b); return c0 && c1 ? { d: c1.score - c0.score, c0, c1 } : null; });
+    return { q, i, ds, max: Math.max(0, ...ds.filter(Boolean).map(o => Math.abs(o.d))) };
+  });
+  if ($("heat-sort").value === "abs") rows.sort((a, b) => b.max - a.max);
+  const W = 1100, L = 520, cw = (W - L) / BOTS.length, rh = 20, T = 24, H = T + rows.length * rh;
+  let g = svgOpen(W, H);
+  BOTS.forEach((b, bi) => g += `<text class="bot" x="${L + bi * cw + cw / 2}" y="14" text-anchor="middle">${LABEL[b]}</text>`);
+  rows.forEach((row, k) => {
+    const y = T + k * rh;
+    g += `<text x="0" y="${y + 14}">${esc(String(row.i + 1).padStart(3, " "))}  ${esc(row.q.length > 72 ? row.q.slice(0, 72) + "…" : row.q)}</text>`;
+    row.ds.forEach((o, bi) => {
+      const x = L + bi * cw + 1;
+      if (!o) { g += `<rect x="${x}" y="${y + 1}" width="${cw - 2}" height="${rh - 2}" rx="3" fill="none" stroke="var(--b2)" ${tipAttr(`${LABEL[BOTS[bi]]} · Frage ${row.i + 1}\nnicht in beiden Läufen beantwortet`)}/>`; return; }
+      const tip = `${LABEL[BOTS[bi]]} · Frage ${row.i + 1}\n${row.q.slice(0, 200)}${row.q.length > 200 ? "…" : ""}\n${A.ref.label}: ${f2(o.c0.score)} · ${r.label}: ${f2(o.c1.score)} · Δ ${sign(o.d)}`;
+      g += `<g ${tipAttr(tip)}><rect x="${x}" y="${y + 1}" width="${cw - 2}" height="${rh - 2}" rx="3" fill="${divColor(o.d)}"/>${Math.abs(o.d) >= 1 ? `<text x="${x + cw / 2}" y="${y + 14}" text-anchor="middle" style="fill:var(--t1)">${sign(o.d).replace(/\.?0+$/, "")}</text>` : ""}</g>`;
+    });
+  });
+  $("chart-heat").innerHTML = g + "</svg>";
+}
+$("heat-run").addEventListener("change", () => render());
+$("heat-sort").addEventListener("change", () => render());
+
+// one tooltip for all charts
+document.addEventListener("mousemove", e => {
+  const el = e.target.closest?.("[data-tip]"), tip = $("tip");
+  if (!el) { tip.style.display = "none"; return; }
+  tip.textContent = el.getAttribute("data-tip");
+  tip.style.display = "block";
+  const w = tip.offsetWidth, h = tip.offsetHeight;
+  tip.style.left = Math.min(e.clientX + 14, innerWidth - w - 8) + "px";
+  tip.style.top = (e.clientY + 14 + h > innerHeight ? e.clientY - h - 10 : e.clientY + 14) + "px";
 });
