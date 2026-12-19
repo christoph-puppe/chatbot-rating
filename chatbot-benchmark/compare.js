@@ -229,7 +229,7 @@ $("btn-summary").addEventListener("click", async () => {
 // Save the page as it is now (tables, jumps, summary) as one HTML file.
 $("btn-export").addEventListener("click", () => {
   const doc = document.documentElement.cloneNode(true);
-  doc.querySelectorAll("script, #files, #claude-key, #btn-summary, #btn-export").forEach(n => n.remove());
+  doc.querySelectorAll("script, .topnav, #files, #claude-key, #btn-summary, #btn-export").forEach(n => n.remove());
   const html = "<!DOCTYPE html>\n" + doc.outerHTML;
   const keys = runs.map(r => r.key || "run").join("-vs-");
   const a = document.createElement("a");

@@ -948,6 +948,54 @@
     .hidden {
       display: none !important;
     }
+    /* sticky section nav */
+    .topnav {
+      position: sticky;
+      top: 12px;
+      z-index: 50;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-wrap: wrap;
+      margin: -32px 0 0;
+      padding: 6px 8px 6px 14px;
+      background: oklch(0.16 0.02 280 / 0.78);
+      backdrop-filter: blur(14px) saturate(140%);
+      -webkit-backdrop-filter: blur(14px) saturate(140%);
+      border: 1px solid var(--border-2);
+      border-radius: 12px;
+      box-shadow: 0 8px 28px oklch(0 0 0 / 0.35);
+      font-family: var(--mono);
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.12em;
+    }
+
+    .topnav .brand {
+      color: var(--accent);
+      margin-right: 10px;
+      white-space: nowrap;
+    }
+
+    .topnav a {
+      color: var(--text-tertiary);
+      text-decoration: none;
+      padding: 6px 10px;
+      border-radius: 8px;
+      white-space: nowrap;
+      transition: color .15s, background .15s;
+    }
+
+    .topnav a[hidden] { display: none; }
+    .topnav a .n { color: var(--text-quiet); margin-right: 6px; }
+    .topnav a:hover { color: var(--text-primary); background: var(--bg-elev-2); }
+    .topnav a.active { color: var(--text-primary); background: var(--accent-soft); }
+    .topnav a.active .n { color: var(--accent); }
+    .topnav .grow { flex: 1; }
+    .topnav a.out { color: var(--text-secondary); border: 1px solid var(--border-2); }
+
+    .wrap > section[id] { scroll-margin-top: 76px; }
+    html { scroll-behavior: smooth; }
   </style>
 </head>
 
@@ -956,6 +1004,18 @@
   <div class="aurora-2"></div>
   <div class="noise"></div>
   <div class="wrap">
+
+    <nav class="topnav" aria-label="Sections">
+      <span class="brand">◐ benchmark</span>
+      <a href="#sec-keys"><span class="n">01</span>engines</a>
+      <a href="#sec-news"><span class="n">02</span>news</a>
+      <a href="#sec-preflight"><span class="n">02b</span>pre-flight</a>
+      <a href="#sec-run"><span class="n">03</span>run</a>
+      <a href="#results-sec"><span class="n">04</span>results</a>
+      <a href="#sec-log">console</a>
+      <span class="grow"></span>
+      <a class="out" href="compare.html" target="_blank" rel="noopener">⇱ compare runs</a>
+    </nav>
 
     <header class="hero">
       <div class="eyebrow">consumer chatbot product benchmark · v0.6</div>
@@ -967,7 +1027,7 @@
     </header>
 
     <!-- 01 · keys -->
-    <section class="section">
+    <section class="section" id="sec-keys">
       <div class="sec-head">
         <span class="sec-num">01</span>
         <span class="sec-title">reasoning engines</span>
@@ -1014,7 +1074,7 @@
     </section>
 
     <!-- 02 · source -->
-    <section class="section">
+    <section class="section" id="sec-news">
       <div class="sec-head">
         <span class="sec-num">02</span>
         <span class="sec-title">news source</span>
@@ -1108,7 +1168,7 @@
     </section>
 
     <!-- 02b · pre-flight (product configuration discipline) -->
-    <section class="section">
+    <section class="section" id="sec-preflight">
       <div class="sec-head">
         <span class="sec-num">02b</span>
         <span class="sec-title">pre-flight</span>
@@ -1119,7 +1179,7 @@
     </section>
 
     <!-- 03 · run -->
-    <section class="section">
+    <section class="section" id="sec-run">
       <div class="sec-head">
         <span class="sec-num">03</span>
         <span class="sec-title">run</span>
@@ -1209,7 +1269,7 @@
     </section>
 
     <!-- log -->
-    <section class="section log-card">
+    <section class="section log-card" id="sec-log">
       <div class="log-head">
         <span>console</span>
         <span class="count" id="log-count">0 lines</span>
@@ -1291,6 +1351,7 @@
   <script src="cr-methods.js"></script>
   <script src="summary-prompt.js"></script>
   <script src="dashboard.js"></script>
+  <script src="nav.js"></script>
 </body>
 
 </html>
