@@ -461,12 +461,22 @@ async function runAskLane(runId, questions, queue, concurrency, config, total, r
             ? Math.min(8 * 24 * 60, Math.max(cooldownMin, Math.ceil((until - Date.now()) / 60000) + 1))
             : cooldownMin;
           await setCooldown(task.cb.id, mins);
+          // v1.4.6: defer the bot's other asks at once instead of letting each tab run into the
+          // same wall for the full maxWait; their failures are requeued below without counting.
+          await closeBotTabs(task.cb.id);
           const when = new Date(Date.now() + mins * 60000).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" });
           send("LOG", { level: "warn", msg: `${task.cb.label}: rate-limit → paused until ${when} (${mins}m${ra ? ", reset time from the page" : ""}; requeued ${rlCount[key]}/3)${res.error ? " · " + res.error.slice(0, 200) : ""}` });
           queue.push(task);                               // requeue to tail; do NOT record
           continue;
         }
         res.error = "rate-limited (3×)"; res.answer = ""; // give up after 3 so the run terminates
+      }
+      // The bot was paused by another cell's usage limit while this ask ran (its tab was closed):
+      // defer it, record nothing.
+      if (res.error && !rlHit && ((await getCooldowns())[task.cb.id] || 0) > Date.now()) {
+        send("LOG", { level: "debug", msg: `Q${task.qi + 1}/${task.cb.label}: deferred (bot paused by usage limit)` });
+        queue.push(task);
+        continue;
       }
       // Transient tab failures (nothing sent, page never answered, tab frozen): retry once at the
       // queue tail in this session instead of recording an error that waits for "continue".
@@ -490,12 +500,19 @@ async function runAskLane(runId, questions, queue, concurrency, config, total, r
 }
 
 // one fresh-tab ask (open → PING → settle → ASK → close), tracked for orphan cleanup
+// tabId -> botId of the asks in flight, so a usage limit can cut the bot's other asks short.
+const botTabs = new Map();
+async function closeBotTabs(botId) {
+  for (const [tid, b] of botTabs) if (b === botId) { try { await chrome.tabs.remove(tid); } catch {} }
+}
+
 async function askOne(runId, cb, question, config) {
   const t0 = performance.now();
   let tabId = null;
   try {
     const tab = await chrome.tabs.create({ url: cb.url, active: false });
     tabId = tab.id;
+    botTabs.set(tabId, cb.id);
     await trackTab(runId, tabId, true);
     let alive = false; const tWait = Date.now();
     while (Date.now() - tWait < 30000) { await sleep(1000); alive = await pingTab(tabId); if (alive) break; }
@@ -520,6 +537,7 @@ async function askOne(runId, cb, question, config) {
     return { chatbot: cb.id, answer: "", durationMs: Math.round(performance.now() - t0), error: String(e.message) };
   } finally {
     if (tabId != null) {
+      botTabs.delete(tabId);
       if (config.autoclose !== false) { try { await chrome.tabs.remove(tabId); } catch {} }
       await trackTab(runId, tabId, false);
     }
