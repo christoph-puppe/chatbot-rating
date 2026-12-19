@@ -193,6 +193,8 @@ Chrome aggressively throttles background tabs (timers, animations, DOM updates).
 
 ## Version
 
+**v1.4.22** — "max" preset matches what free accounts can select: Claude Sonnet 5.5 with effort "Extra", ChatGPT "Think", Gemini "Auto", Grok "Fast". The model check also compares Claude's reported effort.
+
 **v1.4.21** — Model check: every answer stores `modelCheck` {expected (pre-flight), reported (what the bot's API reports), mismatch, issues}. The log warns once per bot and session when they disagree, e.g. Claude "Extended Thinking" + memory off but `thinkingMode=auto memory=enabled`, ChatGPT "Thinking" but `gpt-6-mini (selected auto)`, Grok "4.7" but `grok-3`. Gemini reports only its mode label and is not checked. The adapters still do not switch modes: the pre-flight must describe what the chatbot really uses. The "max" preset for Grok is now "Fast" (the only mode a free account offers).
 
 **v1.4.20** — The limit log takes the tier from the provider's notice ("Free tier limit reached", "out of free messages") when the pre-flight plan says otherwise, logs a warning to fix the plan field, and corrects old entries on reload. One entry per limit hit (workers hitting the same wall within 2 min no longer write doubles). Run presets fill "free" for all four bots.

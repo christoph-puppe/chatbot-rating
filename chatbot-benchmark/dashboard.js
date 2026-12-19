@@ -235,8 +235,8 @@ const RUN_PRESETS = {
   default: DEFAULT_SETTINGS,
   sysprompt: DEFAULT_SETTINGS,
   max: {
-    claude:  { modelLabel: "Sonnet 5.5", level: "Extended Thinking", search: "on" },
-    chatgpt: { modelLabel: "Thinking", level: "Thinking", search: "unknown" },
+    claude:  { modelLabel: "Sonnet 5.5", level: "Effort Extra", search: "on" },   // free: Sonnet only, effort up to "Extra"
+    chatgpt: { modelLabel: "Think", level: "Think", search: "unknown" },   // free: "Think" is the only choice
     gemini:  { modelLabel: "Auto", level: "High", search: "unknown" },
     grok:    { modelLabel: "Fast", level: "Fast", search: "unknown" },   // free account: only "Fast" selectable (2026-12-19)
   },

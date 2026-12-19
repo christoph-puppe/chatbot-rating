@@ -561,10 +561,12 @@ function modelCheck(botId, pf, model) {
   const version = (want.match(/\d+(?:[.,]\d+)?/g) || []).map(v => v.replace(/[.,]/, "-"));
   if (botId === "claude") {
     if (/extended|thinking/.test(want) && !/extended|on|enabled|true/i.test(String(model.thinkingMode || ""))) issues.push(`thinking ${model.thinkingMode || "?"}`);
+    const eff = (want.match(/\b(low|medium|high|extra|max)\b/) || [])[1];   // free Sonnet: effort up to "Extra"
+    if (eff && model.effort && !String(model.effort).toLowerCase().startsWith(eff === "extra" ? "x" : eff) && !(eff === "extra" && /extra/i.test(model.effort))) issues.push(`effort ${model.effort}`);
     if (pf.memoryOff && /enabled|on|true/i.test(String(model.memory || ""))) issues.push("memory on");
     for (const v of version) if (!name.includes(v)) issues.push(`model ${model.model}`);
   } else if (botId === "chatgpt") {
-    if (/thinking/.test(want) && !/thinking|o\d/.test(name)) issues.push(`model ${model.model} (selected ${model.selected || "?"})`);
+    if (/think/.test(want) && !/think|o\d/.test(name)) issues.push(`model ${model.model} (selected ${model.selected || "?"})`);
   } else if (botId === "grok") {
     for (const v of version) if (!name.includes(v)) issues.push(`model ${model.model}`);
   }
