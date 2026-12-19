@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chatbot Benchmark · Läufe vergleichen</title>
+<style>
+:root {
+  --bg: oklch(0.13 0.02 280);
+  --elev: oklch(0.95 0.005 280 / 0.04);
+  --elev2: oklch(0.95 0.005 280 / 0.07);
+  --b1: oklch(0.95 0.005 280 / 0.07);
+  --b2: oklch(0.95 0.005 280 / 0.12);
+  --t1: oklch(0.95 0.005 280);
+  --t2: oklch(0.78 0.02 280);
+  --t3: oklch(0.62 0.02 280);
+  --accent: oklch(0.72 0.17 300);
+  --up: oklch(0.78 0.14 160);
+  --down: oklch(0.72 0.16 25);
+  --warn: oklch(0.82 0.13 85);
+  --sans: 'Inter', system-ui, sans-serif;
+  --mono: 'JetBrains Mono', ui-monospace, monospace;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { background: var(--bg); color: var(--t1); font: 14px/1.55 var(--sans); padding: 40px 32px 80px; }
+.wrap { max-width: 1240px; margin: 0 auto; }
+h1 { font-size: 26px; font-weight: 600; letter-spacing: -.3px; margin-bottom: 6px; }
+h1 .accent { color: var(--accent); }
+.lede { color: var(--t2); max-width: 760px; margin-bottom: 24px; }
+.section { background: var(--elev); border: 1px solid var(--b1); border-radius: 12px; padding: 24px 28px; margin-bottom: 20px; }
+.section h2 { font: 500 11px var(--mono); letter-spacing: 1.5px; text-transform: uppercase; color: var(--t3); margin-bottom: 14px; }
+.section p { color: var(--t2); max-width: 820px; margin-bottom: 10px; }
+.controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+input[type=file], select, input[type=password] { background: var(--elev2); color: var(--t1); border: 1px solid var(--b2); border-radius: 6px; padding: 6px 8px; font: 12px var(--sans); }
+button { background: var(--accent); color: var(--bg); border: 0; border-radius: 6px; padding: 7px 14px; font: 600 12px var(--sans); cursor: pointer; }
+button.ghost { background: transparent; color: var(--t2); border: 1px solid var(--b2); }
+button:disabled { opacity: .5; cursor: default; }
+label { color: var(--t3); font-size: 12px; display: inline-flex; gap: 6px; align-items: center; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th { text-align: left; font: 500 10px var(--mono); letter-spacing: 1px; text-transform: uppercase; color: var(--t3); padding: 6px 10px; border-bottom: 1px solid var(--b2); vertical-align: bottom; }
+td { padding: 9px 10px; border-bottom: 1px solid var(--b1); color: var(--t2); vertical-align: top; }
+td.bot { color: var(--t1); font-weight: 600; white-space: nowrap; }
+.num { font-family: var(--mono); color: var(--t1); }
+.ci, .small { font-family: var(--mono); font-size: 11px; color: var(--t3); }
+.up { color: var(--up); } .down { color: var(--down); }
+.warn { border-left: 3px solid var(--warn); background: oklch(0.82 0.13 85 / 0.07); padding: 10px 14px; border-radius: 6px; color: var(--t2); margin-bottom: 8px; }
+.runs-list { display: grid; gap: 6px; margin-top: 12px; }
+.run-chip { font: 12px var(--mono); color: var(--t2); }
+.run-chip b { color: var(--accent); font-weight: 500; }
+details { border-bottom: 1px solid var(--b1); padding: 8px 0; }
+summary { cursor: pointer; color: var(--t2); }
+summary .num { margin-right: 6px; }
+.answers { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 10px; }
+.answer { background: var(--elev2); border: 1px solid var(--b1); border-radius: 8px; padding: 12px; font-size: 12px; white-space: pre-wrap; color: var(--t2); max-height: 420px; overflow: auto; }
+.answer h3 { font: 500 10px var(--mono); letter-spacing: 1px; text-transform: uppercase; color: var(--t3); margin-bottom: 6px; }
+.hidden { display: none; }
+#log { font: 11px var(--mono); color: var(--t3); margin-top: 10px; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Läufe <span class="accent">vergleichen</span></h1>
+  <p class="lede">Lädt zwei oder mehr Status-Dateien (oder Run-Bundles) und vergleicht sie pro Chatbot mit einem Bezugslauf. Verglichen werden nur Fragen, die ein Chatbot in allen geladenen Läufen beantwortet hat. Alles läuft im Browser, ohne API-Schlüssel.</p>
+
+  <section class="section">
+    <h2>Läufe laden</h2>
+    <div class="controls">
+      <input id="files" type="file" accept=".json" multiple>
+      <label>Bezugslauf <select id="ref"></select></label>
+      <label>Sprung ab <select id="jump"><option>1</option><option selected>2</option><option>3</option></select> Punkten</label>
+    </div>
+    <div id="runs" class="runs-list"></div>
+    <div id="log"></div>
+  </section>
+
+  <div id="out" class="hidden">
+    <section class="section" id="checks-sec"><h2>Vergleichbarkeit</h2><div id="checks"></div></section>
+    <section class="section"><h2>Testaufbau pro Lauf</h2><div id="setup"></div></section>
+    <section class="section"><h2>Qualität · sauberer Score 0–10 auf gemeinsamen Fragen</h2><div id="scores"></div>
+      <p class="small" style="margin-top:10px">Score ohne Judge aus derselben Modellfamilie. Δ ist die gepaarte Differenz zum Bezugslauf über dieselben Fragen, in Klammern das 95-%-Bootstrap-Intervall. Schließt das Intervall die Null ein, ist der Unterschied mit diesen Fragen nicht belegt.</p></section>
+    <section class="section"><h2>Antwortzeit und Antwortlänge · Median</h2><div id="cost"></div></section>
+    <section class="section"><h2>Fragen mit großen Sprüngen</h2><div id="jumps"></div></section>
+    <section class="section"><h2>Zusammenfassung (optional)</h2>
+      <p>Claude Opus 5.5 schreibt aus den Zahlen dieser Seite eine Zusammenfassung im Stil des Summary-Prompts aus dem Dashboard. Der Schlüssel bleibt im Speicher dieser Seite.</p>
+      <div class="controls"><input id="claude-key" type="password" placeholder="Anthropic API key" style="width:280px"><button id="btn-summary">Zusammenfassung schreiben</button><button id="btn-export" class="ghost">⇣ als HTML speichern</button></div>
+      <div id="summary" style="margin-top:14px"></div>
+    </section>
+  </div>
+</div>
+<script src="cr-methods.js"></script>
+<script src="summary-prompt.js"></script>
+<script src="compare.js"></script>
+</body>
+</html>

@@ -547,6 +547,7 @@ function runMetaOf(run) {
     msgsPerHour: run.config?.msgsPerHour || 0,
     judgeConflictPolicy: "cross-family-clean+raw",
     productConfig: run.config?.productConfig || null,
+    questionSetName: run.config?.questionSetName || null,
     started: run.started || null, finished: run.finished || new Date().toISOString(),
   };
 }

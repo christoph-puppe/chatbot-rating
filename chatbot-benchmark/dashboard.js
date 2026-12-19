@@ -60,6 +60,8 @@ Output JSON with one key: question (string).`;
 
 const DEFAULT_SYSTEM_MESSAGE = ``;
 
+const DEFAULT_SUMMARY_PROMPT = globalThis.CR_SUMMARY_PROMPT;   // summary-prompt.js, shared with compare.html
+
 
 // Stable key for a (question, chatbot) pair. Same question + chatbot = same key
 // across runs, so user ratings survive re-runs and dashboard reloads.
@@ -124,6 +126,9 @@ $('ext-version').textContent = 'v' + EXT_VERSION;
 log('info', `Chatbot Product Benchmark v${EXT_VERSION}`);
 $('question-prompt').value = DEFAULT_QUESTION_PROMPT;
 $('system-message').value = DEFAULT_SYSTEM_MESSAGE;
+chrome.storage.local.get("summaryPrompt").then(v => { $("summary-prompt").value = v.summaryPrompt || DEFAULT_SUMMARY_PROMPT; });
+$("summary-prompt").addEventListener("change", e => chrome.storage.local.set({ summaryPrompt: e.target.value.trim() === DEFAULT_SUMMARY_PROMPT.trim() ? "" : e.target.value }));
+$("btn-compare")?.addEventListener("click", () => chrome.tabs.create({ url: chrome.runtime.getURL("compare.html") }));
 
 // ===== status pill =====
 function setStatus(text, cls) {
@@ -165,9 +170,15 @@ async function loadProductConfig() {
   state.productConfig = v.productConfig || {};
   renderPreflight();
 }
+// Which of the planned runs this is (docs/benchmark-laufplan.md). Stored in every bot's entry so it
+// travels with the per-answer pre-flight, the run manifest and the status file.
+const RUN_VARIANTS = { default: "Lauf 1 · Default", max: "Lauf 2 · Max im Tarif", sysprompt: "Lauf 3 · Default + Systemprompt" };
 async function saveProductConfig() {
   const pc = {};
+  const run = $("pf-run")?.value || "";
+  const customInstructions = $("pf-ci")?.value?.trim() || "";
   for (const cb of CHATBOTS) pc[cb] = {
+    run, customInstructions,
     modelLabel: $(`pf-${cb}-model`)?.value?.trim() || "",
     level: $(`pf-${cb}-level`)?.value?.trim() || "",
     plan: $(`pf-${cb}-plan`)?.value?.trim() || "",
@@ -182,7 +193,16 @@ async function saveProductConfig() {
 function renderPreflight() {
   const body = $("preflight-body");
   if (!body) return;
-  body.innerHTML = CHATBOTS.map(cb => {
+  const g = state.productConfig.claude || {};
+  const runRow = `<div class="pf-row">
+      <b>Run</b>
+      <select id="pf-run" title="which planned run this is · names the export files">
+        <option value=""${!g.run ? " selected" : ""}>run ?</option>
+        ${Object.entries(RUN_VARIANTS).map(([k, v]) => `<option value="${k}"${g.run === k ? " selected" : ""}>${v}</option>`).join("")}
+      </select>
+      <input id="pf-ci" style="flex:1;min-width:260px" placeholder="custom instructions set in the chatbots (run 3), verbatim" value="${pfEsc(g.customInstructions)}">
+    </div>`;
+  body.innerHTML = runRow + CHATBOTS.map(cb => {
     const c = state.productConfig[cb] || {};
     return `<div class="pf-row">
       <b>${PF_LABELS[cb]}</b>
@@ -581,14 +601,8 @@ function csvCell(v) {
   if (/[",\n\r]/.test(s)) return '"' + s.replace(/"/g, '""') + '"';
   return s;
 }
-$("btn-export").addEventListener("click", () => {
-  const csv = toCsv();
-  const blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
-  const a = document.createElement("a");
-  a.href = url; a.download = `chatbot-bench-${stamp}.csv`; a.click();
-  URL.revokeObjectURL(url);
+$("btn-export").addEventListener("click", async () => {
+  dlFile(await exportName("results", "csv", buildRunManifest().productConfig), "\uFEFF" + toCsv(), "text/csv;charset=utf-8");
 });
 
 // ===== infographic export =====
@@ -613,6 +627,130 @@ function median(arr) {
   const m = s.length / 2;
   return s.length % 2 ? s[Math.floor(m)] : (s[m - 1] + s[m]) / 2;
 }
+
+// What a chatbot reported about itself on one answer, as one short label.
+function modelLabelOf(m) {
+  if (!m || typeof m !== "object" || m.error) return null;
+  const parts = [m.model || m.mode || null];
+  if (m.selected && m.selected !== m.model) parts.push(`gewählt ${m.selected}`);
+  if (m.thinkingMode) parts.push(`thinking ${m.thinkingMode}`);
+  if (m.effort) parts.push(`effort ${m.effort}`);
+  if (m.thinkingMs != null) parts.push("thinking");
+  const label = parts.filter(Boolean).join(", ");
+  return label || null;
+}
+const countLabels = xs => {
+  const c = {};
+  for (const x of xs) if (x) c[x] = (c[x] || 0) + 1;
+  return Object.entries(c).sort((a, b) => b[1] - a[1]).map(([k, n]) => ({ label: k, n }));
+};
+// Test setup of the current results: pre-flight per bot, what each bot reported per answer,
+// judge models as served, period of the answers.
+function buildSetup(valid, manifest) {
+  const mpc = manifest?.productConfig;
+  const pc = mpc && Object.keys(mpc).length ? mpc : state.productConfig || {};
+  const asked = [], judges = { gemini: [], claude: [] };
+  const perBot = {};
+  for (const cb of CHATBOTS) {
+    const answers = valid.flatMap(r => answersFor(r, cb));
+    for (const a of answers) {
+      if (a.askedAt) asked.push(a.askedAt);
+      for (const j of ["gemini", "claude"]) {
+        const m = a.scores?.[j]?._model;
+        if (m) judges[j].push([m.served || m.requested, m.thinkingLevel ? `thinking ${m.thinkingLevel}` : (m.effort ? `effort ${m.effort}` : "")].filter(Boolean).join(", "));
+      }
+    }
+    const pfs = answers.map(a => a.preflight).filter(Boolean);
+    const pf = pfs[pfs.length - 1] || pc[cb] || {};
+    perBot[cb] = {
+      label: CHATBOT_LABELS[cb], preflight: pf,
+      reported: countLabels(answers.map(a => modelLabelOf(a.model))),
+      answers: answers.length,
+    };
+  }
+  asked.sort();
+  const any = pc.claude || Object.values(pc)[0] || {};
+  return {
+    run: any.run || "", runLabel: RUN_VARIANTS[any.run] || "Lauf nicht angegeben",
+    customInstructions: any.customInstructions || "",
+    questionSet: manifest?.questionSetName || state.questionSetName || null,
+    from: asked[0] || null, to: asked[asked.length - 1] || null,
+    perBot,
+    judges: { gemini: countLabels(judges.gemini), claude: countLabels(judges.claude) },
+  };
+}
+const fmtDay = iso => iso ? new Date(iso).toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit", year: "numeric" }) : "?";
+const pfSearch = v => v === "on" ? "an" : v === "off" ? "aus" : "unbekannt";
+
+// The setup section of the infographic. Built from the data only, no model call.
+function buildSetupHtml(setup, questionCount) {
+  const e = escapeHtml;
+  const period = setup.from ? (fmtDay(setup.from) === fmtDay(setup.to) ? `am ${fmtDay(setup.from)}` : `vom ${fmtDay(setup.from)} bis ${fmtDay(setup.to)}`) : "";
+  const intro = `<p>${e(setup.runLabel)}. ${questionCount} Fragen${setup.questionSet ? ` aus dem Fragenkatalog <em>${e(setup.questionSet)}</em>` : ""}, gestellt ${period} über die Weboberflächen von Claude, ChatGPT, Gemini und Grok, jeweils in einem neuen Chat.</p>`;
+  const ci = setup.customInstructions
+    ? `<p>In den Custom Instructions aller vier Chatbots stand: <em>„${e(setup.customInstructions)}“</em></p>`
+    : (setup.run === "sysprompt" ? `<p>Lauf 3 ist angegeben, aber im Pre-flight fehlt der Text der Custom Instructions.</p>` : "");
+  const rows = CHATBOTS.map(cb => {
+    const b = setup.perBot[cb], pf = b.preflight || {};
+    const rep = b.reported.length ? b.reported.map(r => `${e(r.label)}${b.reported.length > 1 ? ` <span class="setup-n">${r.n}×</span>` : ""}`).join("<br>") : "keine Angabe";
+    return `<tr><td>${e(b.label)}</td><td>${e(pf.plan || "?")}</td><td>${e(pf.modelLabel || "?")}</td><td>${e(pf.level || "?")}</td><td>${rep}</td><td>${pfSearch(pf.search)}</td><td>${pf.memoryOff ? "aus" : "nicht bestätigt"}</td></tr>`;
+  }).join("");
+  const mixed = CHATBOTS.filter(cb => setup.perBot[cb].reported.length > 1).map(cb => setup.perBot[cb].label);
+  const mixedNote = mixed.length ? `<p>${mixed.join(" und ")} ${mixed.length > 1 ? "haben" : "hat"} innerhalb des Laufs mit verschiedenen Modellen oder Modi geantwortet. Die Spalte „gemeldet“ zeigt, wie oft welches.</p>` : "";
+  const missing = CHATBOTS.filter(cb => !setup.perBot[cb].reported.length && setup.perBot[cb].answers).map(cb => setup.perBot[cb].label);
+  const missingNote = missing.length ? `<p>Für ${missing.join(", ")} liegt keine Modellmeldung pro Antwort vor. Dort gilt nur der Pre-flight.</p>` : "";
+  const j = (xs, fallback) => xs.length ? xs.map(x => e(x.label)).join(", ") : fallback;
+  const judges = `<p>Bewertet haben ${j(setup.judges.gemini, "gemini-4-neon")} und ${j(setup.judges.claude, "claude-opus-5-5")}. Ein Judge bewertet nie ein Produkt aus seiner eigenen Modellfamilie; der Score ist der Mittelwert aus Vollständigkeit und Präzision auf einer Skala von 0 bis 10.</p>`;
+  return `${intro}${ci}
+  <table class="setup-table">
+    <thead><tr><th>Chatbot</th><th>Tarif</th><th>Modell laut Pre-flight</th><th>Thinking</th><th>gemeldet pro Antwort</th><th>Websuche</th><th>Memory</th></tr></thead>
+    <tbody>${rows}</tbody>
+  </table>${mixedNote}${missingNote}${judges}`;
+}
+
+// The summary paragraphs, written by Claude from the aggregated numbers only.
+async function generateSummary(data) {
+  const key = $("claude-key")?.value?.trim();
+  if (!key) throw new Error("Anthropic API key missing");
+  const facts = {
+    lauf: data.setup.runLabel, customInstructions: data.setup.customInstructions || null,
+    fragenkatalog: data.setup.questionSet, fragen: data.questionCount,
+    zeitraum: { von: data.setup.from, bis: data.setup.to },
+    testaufbau: Object.fromEntries(CHATBOTS.map(cb => {
+      const b = data.setup.perBot[cb], pf = b.preflight || {};
+      return [b.label, { tarif: pf.plan || null, modellPreflight: pf.modelLabel || null, thinking: pf.level || null,
+        websuche: pfSearch(pf.search), memoryAus: !!pf.memoryOff, gemeldetProAntwort: b.reported }];
+    })),
+    judges: data.setup.judges,
+    ergebnis: data.ranking.map((r, i) => ({ platz: i + 1, chatbot: r.label,
+      score: r.avg != null ? +r.avg.toFixed(2) : null, ci95: r.ci95, scoreBeideJudges: r.rawAvg != null ? +r.rawAvg.toFixed(2) : null,
+      bewertet: r.n, verweigert: r.refused, fehler: r.errors,
+      medianSekunden: r.medTimeMs != null ? +(r.medTimeMs / 1000).toFixed(1) : null, medianZeichen: r.medLength,
+      ausgeschlosseneJudges: r.conflicted })),
+  };
+  const body = {
+    model: SUMMARY_MODEL, max_tokens: 16000,
+    output_config: { effort: "medium" },
+    fallbacks: "default",
+    system: $("summary-prompt")?.value?.trim() || DEFAULT_SUMMARY_PROMPT,
+    messages: [{ role: "user", content: `Schreibe die Zusammenfassung dieses Benchmark-Laufs. Score ist der saubere Score ohne Judge aus derselben Modellfamilie, ci95 sein 95-%-Bootstrap-Konfidenzintervall. Antworte nur mit dem Text der Zusammenfassung.\n\n${JSON.stringify(facts, null, 2)}` }],
+  };
+  const res = await fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01",
+      "anthropic-beta": "server-side-fallback-2026-07-01", "anthropic-dangerous-direct-browser-access": "true",
+    },
+    body: JSON.stringify(body), signal: AbortSignal.timeout(300_000),
+  });
+  if (!res.ok) throw new Error(`claude ${res.status}: ${(await res.text().catch(() => "")).slice(0, 200)}`);
+  const d = await res.json();
+  if (d.stop_reason === "refusal") throw new Error(`claude refused (${d.stop_details?.category || "no category"})`);
+  const text = (d.content || []).filter(b => b.type === "text").map(b => b.text).join("").trim();
+  if (!text) throw new Error(`claude returned no text (stop_reason ${d.stop_reason})`);
+  return { text, model: d.model || SUMMARY_MODEL, at: new Date().toISOString() };
+}
+const SUMMARY_MODEL = "claude-opus-5-5";
 
 function buildInfographicData() {
   const valid = state.results.filter(Boolean);
@@ -649,10 +787,12 @@ function buildInfographicData() {
     };
   }).sort((a, b) => (b.avg ?? -1) - (a.avg ?? -1));
 
+  const manifest = buildRunManifest();
   return {
+    setup: buildSetup(valid, manifest),
     runDate: new Date().toISOString().slice(0, 10),
     questionCount: valid.length,
-    source: "Hacker News front page",
+    source: (() => { const m = buildRunManifest(); return m.questionSetName || [...($("source")?.options || [])].find(o => o.value === m.source)?.textContent || m.source || "question file"; })(),
     manifest: buildRunManifest(),
     ranking,
     perBot: cellsByBot,
@@ -1079,6 +1219,16 @@ body { position: relative; overflow-x: hidden; padding: 56px 32px 80px; }
   margin-right: 7px;
 }
 
+/* Setup + summary */
+.section.setup p, .section.prose p { font-size: 14px; line-height: 1.7; color: var(--text-secondary); max-width: 760px; margin-bottom: 12px; }
+.section.setup em, .section.prose em { color: var(--text-primary); font-style: normal; font-weight: 500; }
+.setup-table { width: 100%; border-collapse: collapse; margin: 8px 0 16px; font-size: 12px; }
+.setup-table th { text-align: left; font-family: var(--mono); font-size: 10px; letter-spacing: 1px; text-transform: uppercase; color: var(--text-quiet); font-weight: 500; padding: 6px 8px; border-bottom: 1px solid var(--border-2); }
+.setup-table td { padding: 8px; border-bottom: 1px solid var(--border-1); color: var(--text-secondary); vertical-align: top; }
+.setup-table td:first-child { color: var(--text-primary); font-weight: 600; }
+.setup-n { font-family: var(--mono); font-size: 10px; color: var(--text-quiet); }
+.prose-stamp, .prose-missing { font-family: var(--mono); font-size: 10px; letter-spacing: .5px; color: var(--text-quiet); margin-top: 8px; }
+
 /* Footer */
 footer {
   margin-top: 48px;
@@ -1134,6 +1284,28 @@ footer a { color: var(--accent); text-decoration: none; }
   </div>
 </header>
 
+<section class="section setup">
+  <div class="section-head">
+    <span class="section-icon">◇</span>
+    <span class="section-num">00 — TESTAUFBAU</span>
+    <span class="section-title">${escapeHtml(data.setup.runLabel)}</span>
+    <span class="section-aside">aus Pre-flight und Modellmeldung pro Antwort</span>
+  </div>
+  ${buildSetupHtml(data.setup, data.questionCount)}
+</section>
+
+<section class="section prose">
+  <div class="section-head">
+    <span class="section-icon">◆</span>
+    <span class="section-num">00 — ZUSAMMENFASSUNG</span>
+    <span class="section-title">Ergebnis</span>
+    <span class="section-aside">${data.summary?.text ? `geschrieben von ${escapeHtml(data.summary.model)}` : "nicht erzeugt"}</span>
+  </div>
+  ${data.summary?.text
+    ? data.summary.text.split(/\n\s*\n/).map(p => `<p>${escapeHtml(p.trim())}</p>`).join("") + `<div class="prose-stamp">Erzeugt am ${escapeHtml(new Date(data.summary.at).toLocaleString("de-DE"))} von ${escapeHtml(data.summary.model)} aus den Zahlen dieses Laufs.</div>`
+    : `<p class="prose-missing">${escapeHtml(data.summary?.error || "Keine Zusammenfassung.")}</p>`}
+</section>
+
 <section class="section">
   <div class="section-head">
     <span class="section-icon">${ICONS.rank}</span>
@@ -1181,8 +1353,8 @@ footer a { color: var(--accent); text-decoration: none; }
 </section>
 
 <footer>
-  <p><strong>Method.</strong> Each question was generated from a Hacker News headline by Gemini 4 Hydrogen, then sent through the actual consumer chat interfaces — not the API — to capture real product behaviour (system prompts, tools, web search). Each answer was classified answered / refused / empty / error; only answered responses were scored 0–10 on completeness and precision by two independent LLM judges (Gemini 4 Neon, Claude Opus 5.5). The <strong>clean</strong> score shown here excludes any judge from the same model family as the product it scores — Gemini does not grade Gemini, Claude does not grade Claude — avoiding self-judging circularity; the raw two-judge average and per-product refusal counts are recorded alongside. Ranges are 95% bootstrap confidence intervals. A human rating, when present, overrides both.</p>
-  <p><strong>Caveats.</strong> N=${data.questionCount} is too small for strong statistical claims; consider this a directional snapshot. Speed includes streaming time, not just first-token latency. Quality scores reflect tech-news comprehension specifically, not coding, math, or other capability dimensions.</p>
+  <p><strong>Method.</strong> ${data.setup.questionSet ? `Questions came from the question set ${escapeHtml(data.setup.questionSet)}` : "Each question was generated from a news headline by Gemini 4 Hydrogen"}, then sent through the actual consumer chat interfaces — not the API — to capture real product behaviour (system prompts, tools, web search). Each answer was classified answered / refused / empty / error; only answered responses were scored 0–10 on completeness and precision by two independent LLM judges (Gemini 4 Neon, Claude Opus 5.5). The <strong>clean</strong> score shown here excludes any judge from the same model family as the product it scores — Gemini does not grade Gemini, Claude does not grade Claude — avoiding self-judging circularity; the raw two-judge average and per-product refusal counts are recorded alongside. Ranges are 95% bootstrap confidence intervals. A human rating, when present, overrides both.</p>
+  <p><strong>Caveats.</strong> N=${data.questionCount} is too small for strong statistical claims; consider this a directional snapshot. Speed includes streaming time, not just first-token latency. Quality scores reflect the domain of this question set only, not coding, math, or other capability dimensions.</p>
   <div class="footer-stamp">run ${data.manifest?.runId || "—"} · methods ${data.manifest?.methodsVersion || "—"} · question-set ${(data.manifest?.questionSetSha256 || "").slice(0, 12) || "—"} · reps ${data.manifest?.reps || 1} · judge policy ${data.manifest?.judgeConflictPolicy || "—"}</div>
   <div class="footer-stamp">Generated by <a href="#">Chatbot Product Benchmark v${EXT_VERSION}</a> · ${new Date().toLocaleString()}</div>
 </footer>
@@ -1192,17 +1364,17 @@ footer a { color: var(--accent); text-decoration: none; }
 </html>`;
 }
 
-$("btn-infographic").addEventListener("click", () => {
+$("btn-infographic").addEventListener("click", async () => {
   const data = buildInfographicData();
   if (!data) { log("err", "no results to render"); return; }
-  const html = buildInfographicHtml(data);
-  const blob = new Blob([html], { type: "text/html;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
-  const a = document.createElement("a");
-  a.href = url; a.download = `chatbot-bench-infographic-${stamp}.html`; a.click();
-  URL.revokeObjectURL(url);
-  log("ok", "infographic exported");
+  const btn = $("btn-infographic"); btn.disabled = true;
+  try {
+    log("info", `infographic: writing the summary with ${SUMMARY_MODEL}…`);
+    try { data.summary = await generateSummary(data); log("ok", `infographic: summary written by ${data.summary.model}`); }
+    catch (e) { data.summary = { error: `Zusammenfassung nicht erzeugt: ${e.message}` }; log("err", `infographic: summary failed · ${e.message} · exporting without it`); }
+    dlFile(await exportName("infographic", "html", data.manifest?.productConfig), buildInfographicHtml(data), "text/html;charset=utf-8");
+    log("ok", "infographic exported");
+  } finally { btn.disabled = false; }
 });
 
 // ===== reproducibility: run manifest + question-set / run-bundle export & import =====
@@ -1221,6 +1393,7 @@ function buildRunManifest() {
     judgeConflictPolicy: m.judgeConflictPolicy || "cross-family-clean+raw",
     questionSetSha256: m.questionSetSha256 || null,
     productConfig: m.productConfig || state.productConfig || null,
+    questionSetName: m.questionSetName || state.questionSetName || null,
     prompts: {
       question: $("question-prompt")?.value?.trim() || "",
       judge: $("judge-prompt")?.value?.trim() || "",
@@ -1228,21 +1401,44 @@ function buildRunManifest() {
     },
   };
 }
+// Export names say what was measured: run, date, and per bot plan-model-level from the pre-flight.
+//   chatbot-bench-default-2026-12-19_chatgpt-free-auto_claude-free-sonnet_..._status.json
+// The run id stays inside the file. A second export of the same kind on the same day gets the time.
+const slug = s => String(s || "").toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "")
+  .replace(/[^a-z0-9.]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 24);
+function exportBase(pc) {
+  pc = pc && Object.keys(pc).length ? pc : state.productConfig || {};
+  const run = slug(pc.claude?.run || Object.values(pc)[0]?.run) || "run";
+  const bots = CHATBOTS.map(cb => {
+    const c = pc[cb] || {};
+    return [cb, slug(c.plan), slug(c.modelLabel), slug(c.level)].filter(Boolean).join("-");
+  });
+  return `chatbot-bench-${run}-${new Date().toISOString().slice(0, 10)}_${bots.join("_")}`;
+}
+async function exportName(kind, ext, pc) {
+  let name = `${exportBase(pc)}_${kind}`;
+  const { exportNames = {} } = await chrome.storage.local.get("exportNames");
+  if (exportNames[name + "." + ext]) name += "-" + new Date().toTimeString().slice(0, 8).replace(/:/g, "");
+  exportNames[name + "." + ext] = Date.now();
+  // keep the list short: names older than 3 days are irrelevant for the same-day check
+  for (const [k, t] of Object.entries(exportNames)) if (Date.now() - t > 3 * 864e5) delete exportNames[k];
+  await chrome.storage.local.set({ exportNames });
+  return `${name}.${ext}`;
+}
 function dlFile(name, text, type) {
   const blob = new Blob([text], { type: type || "text/plain;charset=utf-8" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a"); a.href = url; a.download = name; a.click();
   URL.revokeObjectURL(url);
 }
-const runStamp = () => new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
 
-$("btn-export-questions").addEventListener("click", () => {
+$("btn-export-questions").addEventListener("click", async () => {
   const qs = state.results.filter(Boolean).map(r => r.question);
   if (!qs.length) { log("err", "no questions to export"); return; }
-  dlFile(`chatbot-bench-questions-${runStamp()}.txt`, qs.join("\n"));
+  dlFile(await exportName("questions", "txt"), qs.join("\n"));
   log("ok", `exported ${qs.length} questions (re-runnable via the Custom Questions file input)`);
 });
-$("btn-export-bundle").addEventListener("click", () => {
+$("btn-export-bundle").addEventListener("click", async () => {
   // Cumulative: results imported before this run come first, this run's results replace
   // any with the same question. The whole question set rides along for the next day.
   const merged = [], seen = new Map();
@@ -1252,7 +1448,7 @@ $("btn-export-bundle").addEventListener("click", () => {
     else { seen.set(r.question, merged.length); merged.push(r); }
   }
   const bundle = { manifest: buildRunManifest(), questions: state.questions, questionSet: state.questionSet || null, results: merged, userRatings: state.userRatings };
-  dlFile(`chatbot-bench-bundle-${runStamp()}.json`, JSON.stringify(bundle, null, 2), "application/json");
+  dlFile(await exportName("bundle", "json", bundle.manifest.productConfig), JSON.stringify(bundle, null, 2), "application/json");
   log("ok", `exported run bundle · ${merged.length} questions with results${state.questionSet ? ` of ${state.questionSet.length} in the set` : ""} (no API keys)`);
 });
 // Several bundles (e.g. one per day) can be selected at once; they are merged into one result
@@ -1317,6 +1513,7 @@ $("question-file")?.addEventListener("change", async (e) => {
   const f = e.target.files?.[0]; if (!f) return;
   try {
     state.questionSet = parseQuestionFile(await f.text());
+    state.questionSetName = f.name.replace(/\.[^.]+$/, "");
     const withRef = state.questionSet.filter(q => q.reference).length;
     log("ok", `question set loaded: ${state.questionSet.length} questions${withRef ? `, ${withRef} with reference answers` : ""} · goes into the next bundle export`);
     $("btn-export-bundle")?.classList.remove("hidden");
@@ -1382,6 +1579,7 @@ $("btn-start").addEventListener("click", async () => {
     judgePrompt: $('judge-prompt')?.value?.trim() || DEFAULT_JUDGE_PROMPT,
     questionPrompt: $('question-prompt')?.value?.trim() || DEFAULT_QUESTION_PROMPT,
     systemMessage: $('system-message')?.value?.trim() || "",
+    questionSetName: customQuestions?.length ? (state.questionSetName || "question file") : null,
   };
   if (!config.geminiKey) { log("err", "Gemini API key missing"); return; }
   if (!config.claudeKey) { log("err", "Anthropic API key missing"); return; }
@@ -1496,7 +1694,7 @@ $("btn-export-status").addEventListener("click", async () => {
   const snap = await chrome.runtime.sendMessage({ type: "EXPORT_STATE" });
   if (!snap || snap.error) { log("err", "status export failed: " + (snap?.error || "no response")); return; }
   const p = snap.progress;
-  dlFile(`chatbot-bench-status-${snap.run.runId}-${runStamp()}.json`, JSON.stringify(snap, null, 2), "application/json");
+  dlFile(await exportName("status", "json", snap.run?.config?.productConfig), JSON.stringify(snap, null, 2), "application/json");
   log("ok", `exported status · ${p.phase}/${p.state} · ${p.questions} questions · ${p.asked}/${p.cells} asked · ${p.judged} judged (no API keys)`);
 });
 // Continue a run in two steps: ① load shows what the status holds, ② continue starts it.

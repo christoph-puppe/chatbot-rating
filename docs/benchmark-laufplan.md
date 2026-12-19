@@ -1,6 +1,6 @@
 # Benchmark-Laufplan: drei Läufe
 
-Stand: 19.12.2026, Extension v1.3.6
+Stand: 19.12.2026, umgesetzt in Extension v1.3.8
 
 Der Benchmark misst das Produkt, das ein angemeldeter Nutzer im Browser bekommt, mit Systemprompt, Websuche und den Eigenheiten der Oberfläche. Deshalb ist der Lauf mit den Werkseinstellungen der Hauptlauf. Er zeigt, was ein normaler Nutzer erhält, der nichts umstellt. Zwei weitere Läufe beantworten je eine Zusatzfrage: Wie viel holt man heraus, wenn man im eigenen Tarif alles hochdreht? Und ändert sich etwas, wenn man dem Chatbot sagt, dass seine Antwort geprüft wird?
 
@@ -66,20 +66,20 @@ Vor jeder Sitzung wird der Pre-flight im Dashboard ausgefüllt: Modell oder Modu
 
 Jedes Urteil der Judges speichert in `_model` das angeforderte und das tatsächlich gelieferte Modell sowie Thinking-Stufe oder Effort.
 
-Welcher der drei Läufe gerade läuft, hat im Pre-flight noch kein eigenes Feld. Es kommt als Auswahl dazu: `default`, `max`, `sysprompt`. Bis dahin steht der Lauf im Tarif-Feld.
+Welcher der drei Läufe gerade läuft, steht seit v1.3.8 in der Zeile „Run“ des Pre-flight (`default`, `max`, `sysprompt`). Daneben steht der Text der Custom Instructions, wörtlich so, wie er in den Chatbots eingetragen ist. Beides speichert jede Antwort mit ihrem Pre-flight.
 
 ## Sprechende Dateinamen
 
 Heute heißen die Exporte `chatbot-bench-status-<Run-ID>-<Zeitstempel>.json`. Wer drei Läufe mit mehreren Sitzungen im Download-Ordner hat, erkennt daran nicht, welche Datei zu welchem Lauf gehört. Status-Datei, CSV, Bundle und Infografik bekommen deshalb einen Namen aus dem Pre-flight:
 
 ```
-chatbot-bench-<Lauf>-<Datum>_chatgpt-<Tarif>-<Modell>-<Stufe>_claude-…_gemini-…_grok-…_<Art>.<Endung>
+chatbot-bench-<Lauf>-<Datum>_claude-<Tarif>-<Modell>-<Stufe>_chatgpt-…_gemini-…_grok-…_<Art>.<Endung>
 ```
 
 Beispiel für Lauf 1:
 
 ```
-chatbot-bench-default-2026-12-19_chatgpt-free-auto_claude-free-sonnet_gemini-free-auto-low_grok-paid-auto_status.json
+chatbot-bench-default-2026-12-19_claude-free-sonnet-5.5_chatgpt-free-auto_gemini-free-auto-low_grok-supergrok-auto_status.json
 ```
 
 Die Teile werden aus den Pre-flight-Feldern gebildet, kleingeschrieben, Leerzeichen und Sonderzeichen werden zu Bindestrichen. Leere Felder fallen weg. Die Run-ID steht nicht mehr im Namen, sie bleibt in der Datei selbst. Uhrzeit hängt nur an, wenn am selben Tag mehrere Exporte derselben Art entstehen.
@@ -93,13 +93,13 @@ Die heutige Infografik besteht aus Ranking, Antwortzeiten und Heatmap. Dazu komm
 - **Einleitung zum Testaufbau.** Sie entsteht aus den Daten des Laufs: welcher Lauf es ist, Fragenkatalog und Anzahl der Fragen, Zeitraum laut `askedAt`, pro Chatbot Tarif, Modell, Thinking-Stufe, Websuche und Memory aus dem Pre-flight, ergänzt um das, was `model` pro Antwort tatsächlich gemeldet hat. Weichen Pre-flight und gemeldetes Modell voneinander ab, steht das in der Einleitung. Dazu die Judges mit Modell und Stufe aus `_model`. In Lauf 3 steht der Satz aus den Custom Instructions wörtlich in der Einleitung.
 - **Zusammenfassung.** Sie wird beim Export durch einen API-Call erzeugt. Der Systemprompt enthält die Regeln aus dem Skill `cp-schreibstil`: Leser zuerst, ganze Sätze, keine KI- und Beraterfloskeln, keine erzwungenen Negationen, klares Urteil am Ende. Der Call bekommt nur die aggregierten Zahlen des Laufs (Ranking mit Konfidenzintervall, Antwortzeiten, Antwortlängen, Fehler, Verweigerungen, Judge-Konflikte) und den Testaufbau. Er darf nichts behaupten, was nicht in diesen Daten steht. Unter der Zusammenfassung stehen Modell und Zeitpunkt des Calls.
 
-Für den Call bietet sich Claude Opus 5.5 an, weil der Schlüssel für den Claude-Judge schon im Dashboard liegt. Der Stil-Prompt soll im Dashboard editierbar sein wie der Judge-Prompt. Das Repository ist öffentlich, deshalb gehört nur eine gekürzte Fassung der Stilregeln als Default ins Repository, nicht der vollständige Skill.
+Der Call geht an Claude Opus 5.5 (Effort medium), weil der Schlüssel für den Claude-Judge schon im Dashboard liegt. Der Stil-Prompt steht im Dashboard im Feld „Summary Style Prompt“ und lässt sich dort ändern; eine geänderte Fassung bleibt im lokalen Speicher der Extension. Das Repository ist öffentlich, deshalb liegt dort nur eine gekürzte Fassung der Stilregeln (`summary-prompt.js`), nicht der vollständige Skill. Fehlt der Schlüssel oder scheitert der Call, wird die Infografik ohne Zusammenfassung exportiert und nennt den Grund.
 
-Beim Umbau fällt auch eine Altlast weg: `buildInfographicData()` trägt als Quelle noch fest „Hacker News front page“ ein. Die Quelle muss der Name des Fragenkatalogs sein.
+Als Quelle nennt die Infografik den Namen des Fragenkatalogs. Bis v1.3.7 stand dort fest „Hacker News front page“.
 
 ## Vergleich der Läufe: eigene One-Page-App
 
-Den Vergleich zwischen den Läufen macht eine eigene HTML-Datei, getrennt von der Extension. Sie lädt zwei oder mehr Status-Dateien per Datei-Auswahl, läuft komplett im Browser und braucht für den Vergleich selbst keinen API-Schlüssel.
+Den Vergleich zwischen den Läufen macht eine eigene Seite, `chatbot-benchmark/compare.html`. Sie liegt im Extension-Ordner, öffnet sich über den Button „⇱ compare runs“ im Dashboard und funktioniert auch direkt von der Festplatte. Sie lädt zwei oder mehr Status-Dateien per Datei-Auswahl, läuft komplett im Browser und braucht für den Vergleich selbst keinen API-Schlüssel.
 
 Sie zeigt pro Chatbot die Punktzahl je Lauf mit Konfidenzintervall und die Differenz zu Lauf 1 als Bezugslauf. Dazu kommt pro Frage, wo sich ein Chatbot zwischen den Läufen um mehr als zwei Punkte verändert hat, mit beiden Antworten nebeneinander. Antwortzeit und Antwortlänge je Lauf zeigen, was das Maximum im Tarif kostet. Oben steht der Testaufbau jedes geladenen Laufs aus Pre-flight und `model`, damit sichtbar ist, was sich zwischen den Läufen tatsächlich unterschieden hat.
 

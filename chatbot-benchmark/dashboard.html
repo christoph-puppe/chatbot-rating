@@ -1004,6 +1004,13 @@
           <div class="hint">This text is inserted into the prompt before the question when asking the chatbots. Leave blank for none.</div>
         </div>
       </div>
+      <div class="row" style="margin-top: 16px;">
+        <div class="field">
+          <label>Summary Style Prompt <span style="text-transform:none;letter-spacing:0;font-size:10px;color:var(--text-tertiary)">(system prompt for the infographic summary)</span></label>
+          <textarea id="summary-prompt" rows="8" style="font-family: var(--mono); font-size: 11px; line-height: 1.55; resize: vertical;"></textarea>
+          <div class="hint">Claude Opus 5.5 writes the infographic summary with this prompt, from the run's aggregated numbers only. Default: condensed cp-schreibstil. Paste the full skill text here if you like; it is kept locally, not in the repository.</div>
+        </div>
+      </div>
     </section>
 
     <!-- 02 · source -->
@@ -1144,6 +1151,7 @@
         <label id="btn-import-bundle" class="btn ghost" title="View results of earlier runs">⇡ import bundle<input type="file" id="bundle-file" accept=".json" multiple hidden></label>
         <button id="btn-export" class="btn ghost hidden">⇣ export csv</button>
         <button id="btn-infographic" class="btn ghost hidden">⇣ export infographic</button>
+        <button id="btn-compare" class="btn ghost" title="Compare several runs from their status files">⇱ compare runs</button>
         <button id="btn-export-questions" class="btn ghost hidden">⇣ questions.txt</button>
         <button id="btn-blind-judge" class="btn ghost hidden">▶ blind judge</button>
         <button id="btn-rejudge" class="btn ghost hidden">⟳ re-judge</button>
@@ -1281,6 +1289,7 @@
 
 
   <script src="cr-methods.js"></script>
+  <script src="summary-prompt.js"></script>
   <script src="dashboard.js"></script>
 </body>
 

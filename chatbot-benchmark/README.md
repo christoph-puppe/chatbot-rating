@@ -58,6 +58,8 @@ Instead of generating questions from news, you can upload a `.txt` or `.csv` fil
 | `cs-gemini.js` | **Gemini adapter** — uses the `aria-busy` attribute on `.markdown-main-panel` as the completion signal |
 | `cs-grok.js` | **Grok adapter** — detects completion via `.action-buttons.last-response` class appearance |
 | `dashboard.html` | **Dashboard UI** — glassmorphic dark-mode interface with aurora background, progress bars, results table, log console, answer detail modal, user rating sliders, and blind judge mode |
+| `compare.html` / `compare.js` | **Run comparison** — standalone page that compares several status files or bundles (also works opened from disk) |
+| `summary-prompt.js` | Default style prompt for the written summaries (infographic, comparison) |
 | `dashboard.js` | **Dashboard logic** — port-based messaging with background worker, results rendering, CSV/infographic export, user rating persistence (`chrome.storage.local`), blind judge mode with randomized column order |
 | `questions.txt` | Sample custom questions file (cybersecurity-themed) |
 | `../question-sets/` | Ready question sets for the Custom Questions input, plain text or JSON (e.g. `it-sicherheit-100-interviewfragen.json`: 100 German IT-security interview questions with quality-checked reference answers, v3) |
@@ -188,6 +190,8 @@ Chrome aggressively throttles background tabs (timers, animations, DOM updates).
 ---
 
 ## Version
+
+**v1.3.8** — Implements the run plan (`docs/benchmark-laufplan.md`). The pre-flight gets a *Run* row: which planned run this is (Default, Max im Tarif, Default + Systemprompt) and the custom instructions set in the chatbots, both stored with every answer's pre-flight. All exports (status, bundle, CSV, questions, infographic) are named after the pre-flight, e.g. `chatbot-bench-default-2026-12-19_claude-free-sonnet-5.5_chatgpt-free-auto_gemini-free-auto-low_grok-supergrok-auto_status.json`; a second export of the same kind on the same day gets the time appended. The infographic opens with the test setup (pre-flight, the model each bot reported per answer, judges as served, question set, period) and a German summary that Claude Opus 5.5 writes from the run's aggregated numbers with the *Summary Style Prompt* (condensed cp-schreibstil by default, editable, kept in local storage); without a key or on an error it exports without the summary and says so. The source line no longer claims Hacker News for question files. New **compare.html** (button "⇱ compare runs"): loads two or more status files or bundles, checks question set, judges and plans for comparability, shows per bot the clean score per run on the questions answered in all runs, the paired difference to the reference run with a bootstrap CI, median time and length, the questions that jumped by more than N points with both answers, and an optional Opus 5.5 summary; the page can be saved as HTML.
 
 **v1.3.7** — Grok: the adapter now verifies that the question was actually sent (new `/c/<id>` URL or the message in the transcript) and retypes/resubmits up to 3 times. Failed cells ("no assistant message appeared", each a full 300 s timeout) were tabs where nothing was ever sent. A Grok limit notice throws `rate-limited: …` (cooldown + requeue), errors now carry the API reason, and transient tab failures are requeued once within the session.
 
