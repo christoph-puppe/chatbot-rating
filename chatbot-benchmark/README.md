@@ -193,6 +193,8 @@ Chrome aggressively throttles background tabs (timers, animations, DOM updates).
 
 ## Version
 
+**v1.4.17** — Asking heartbeat: when no answer has come in for a minute, the log says what the session waits for ("still asking · Claude 2 in flight (longest 5:12 min, gives up after 7:40) · Grok 12 queued (paused until 00:20)"), so a long wait for slow tabs or a short usage-limit pause no longer looks like a hang.
+
 **v1.4.16** — Judging runs 10 judge tasks in parallel (one shared limit across all questions, each task = Gemini + Claude at once), instead of 2 questions × 2 answers with a 2 s pause after each. Warm-then-fan-out per question stays: each question's first answer warms the cache, the rest follow. Retries back off exponentially with jitter, so parallel 429s do not retry in lockstep.
 
 **v1.4.15** — The status file carries `pauses` (each bot's usage-limit pause) and `pauseResets` (every "Alle Pausen zurücksetzen" with what it cleared), next to `limitLog` and `usage`. Loading a status fills what this install does not know yet (e.g. after a reinstall) and merges limit log and resets; a pause from a file saved before the last reset is ignored. "Question count" defaults to all open questions (whole question file, or what a loaded status still has open); a number you type is kept.

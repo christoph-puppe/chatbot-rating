@@ -479,6 +479,24 @@ async function runAsking(run, questions) {
 async function runAskLane(runId, questions, queue, concurrency, config, total, reps) {
   const rlCount = {};                                     // taskKey -> rate-limit requeue count
   const cooldownMin = config.cooldownMin || 15;
+  // v1.4.17 heartbeat: with no answer for a minute the lane says what it waits for (asks still
+  // in flight per bot and how long, queued cells, pauses), so a long wait is not a silent hang.
+  const inFlight = new Map();                             // taskKey -> {label, t0}
+  let lastNews = Date.now();
+  const heartbeat = setInterval(async () => {
+    if (Date.now() - lastNews < 60000 || superseded()) return;
+    const cool = await getCooldowns(), now = Date.now();
+    const fly = {}, q = {};
+    for (const f of inFlight.values()) { const x = fly[f.label] ||= { n: 0, oldest: 0 }; x.n++; x.oldest = Math.max(x.oldest, now - f.t0); }
+    for (const t of queue) q[t.cb.id] = (q[t.cb.id] || 0) + 1;
+    const mm = ms => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, "0")}`;
+    const parts = [
+      ...Object.entries(fly).map(([l, x]) => `${l} ${x.n} in flight (longest ${mm(x.oldest)} min, gives up after ${mm((config.maxWaitMs ?? 300000) + 60000)})`),
+      ...Object.entries(q).map(([id, n]) => { const cb = CHATBOTS.find(c => c.id === id); return `${cb.label} ${n} queued${(cool[id] || 0) > now ? ` (paused until ${new Date(cool[id]).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })})` : ""}`; }),
+    ];
+    send("LOG", { level: "info", msg: `still asking · ${parts.join(" · ") || "finishing"}` });
+    lastNews = Date.now();
+  }, 15000);
   const worker = async () => {
     while (true) {
       if (currentRunId !== runId || superseded()) return;
@@ -515,7 +533,10 @@ async function runAskLane(runId, questions, queue, concurrency, config, total, r
       const key = taskKey(task.qi, task.cb.id, task.rep);
       if (((await lget(kAsk(runId))) || {})[key]) continue;   // idempotent skip on resume
       if (config.msgsPerHour) await paceProduct(task.cb.id, config.msgsPerHour);
-      const res = await askOne(runId, task.cb, questions[task.qi].question, config);
+      inFlight.set(key, { label: task.cb.label, t0: Date.now() });
+      let res;
+      try { res = await askOne(runId, task.cb, questions[task.qi].question, config); }
+      finally { inFlight.delete(key); lastNews = Date.now(); }
       if (superseded()) return;                           // cancelled / continued meanwhile: drop, don't record
       // rate-limit cue: a hit is the product wall, not an answer — cool the product and requeue.
       // Scan SHORT answers only (<=300 chars — a long news answer can legitimately contain cue
@@ -576,7 +597,8 @@ async function runAskLane(runId, questions, queue, concurrency, config, total, r
       send("PHASE", { phase: "asking", done: Object.keys(m).length, total });
     }
   };
-  await Promise.all(Array.from({ length: Math.max(1, Math.min(concurrency, queue.length)) }, worker));
+  try { await Promise.all(Array.from({ length: Math.max(1, Math.min(concurrency, queue.length)) }, worker)); }
+  finally { clearInterval(heartbeat); }
 }
 
 // one fresh-tab ask (open → PING → settle → ASK → close), tracked for orphan cleanup
