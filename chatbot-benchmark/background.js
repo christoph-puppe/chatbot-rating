@@ -652,7 +652,6 @@ async function runJudging(run, questions, emitted) {
         withRetry(() => judgeWithGemini(question, ar.answer, config.geminiKey, config.judgePrompt, reference), 3).catch(e => ({ error: e.message })),
         withRetry(() => judgeWithClaude(question, ar.answer, config.claudeKey, config.judgePrompt, reference), 3).catch(e => ({ error: e.message })),
       ]);
-      await sleep(2000); // intentional throttle
       scored = { gemini: g, claude: c };
       send("LOG", { level: "debug", msg: `  Q${qi + 1}/${ar.chatbot}: gemini=${fmtScore(g)} claude=${fmtScore(c)}` });
     }
@@ -1123,14 +1122,27 @@ function usageReport(label) {
 // Judge one question's answers warm-then-fan-out: the first answered task runs alone and
 // writes the (rubric + question) prefix to the cache, the remaining answers to the same
 // question then read it in parallel. Fired together on a cold prefix they would all miss.
+// v1.4.16: one shared limit of JUDGE_CONCURRENCY judge tasks in flight across all questions
+// (each task = one Gemini + one Claude call at once); was 2 groups × 2 tasks + a 2 s sleep each.
+const JUDGE_CONCURRENCY = 10;
+function makeLimiter(n) {
+  let active = 0; const waiting = [];
+  return async fn => {
+    if (active >= n) await new Promise(r => waiting.push(r));
+    active++;
+    try { return await fn(); } finally { active--; waiting.shift()?.(); }
+  };
+}
 async function runJudgeGroups(tasks, fn) {
   const groups = new Map();
   for (const t of tasks) { if (!groups.has(t.qi)) groups.set(t.qi, []); groups.get(t.qi).push(t); }
-  await runWithConcurrency([...groups.values()], 2, async (group) => {
+  const limit = makeLimiter(JUDGE_CONCURRENCY);
+  // every question's warm-up task queues first, its other answers once that one is back
+  await Promise.all([...groups.values()].map(async group => {
     const [first, ...rest] = [...group].sort((a, b) => (b.warm ? 1 : 0) - (a.warm ? 1 : 0));
-    await fn(first);
-    await runWithConcurrency(rest, 2, fn);
-  });
+    await limit(() => fn(first));
+    await Promise.all(rest.map(t => limit(() => fn(t))));
+  }));
 }
 
 // Tolerant JSON parse: grounded / web-searching calls sometimes wrap the object in prose or fences.
@@ -1355,7 +1367,6 @@ async function rejudge(config, existingResults, runId) {
       withRetry(() => judgeWithGemini(question, ar.answer, config.geminiKey, config.judgePrompt, reference), 3).catch(e => ({ error: e.message })),
       withRetry(() => judgeWithClaude(question, ar.answer, config.claudeKey, config.judgePrompt, reference), 3).catch(e => ({ error: e.message })),
     ]);
-    await sleep(2000);
     send("LOG", { level: "debug", msg: `  Q${qi+1}/${ar.chatbot}: gemini=${fmtScore(gScore)} claude=${fmtScore(cScore)}` });
     results[qi].answers[ci] = { ...ar, scores: { gemini: gScore, claude: cScore } };
     if (ownRun) await serialUpdate(kJudge(runId), m => { m[taskKey(qi, ar.chatbot, ar.rep || 0)] = { gemini: gScore, claude: cScore }; });
@@ -1387,7 +1398,8 @@ async function withRetry(fn, maxRetries = 3) {
       return await fn();
     } catch (e) {
       if (i === maxRetries - 1) throw e;
-      await sleep(2000 * (i + 1)); // Exponential-ish backoff
+      // exponential backoff with jitter: 10 parallel judges hit 429s together, so spread the retries
+      await sleep(2000 * 2 ** i + Math.random() * 1500);
     }
   }
 }
