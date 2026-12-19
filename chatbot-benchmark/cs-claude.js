@@ -175,6 +175,7 @@
       await B.sleep(400);
       const stop = !!document.querySelector(SEL.stopBtn);
       if (stop) sawStop = true;
+      if (!text) throwIfLimited();
       const hit = findResponseEl(question);
       const t = hit ? (hit.text ?? extractText(hit.el)) : "";
       if (hit && !logged && t) {
@@ -189,6 +190,7 @@
       if (text.length >= 1 && stableFor >= 60000) return { text, how: "stable-fallback", via };
     }
     if (!text) {
+      throwIfLimited();
       const feed = document.querySelector(SEL.feed);
       const diag = `hidden=${document.hidden} feed=${describe(feed)} ${pageDiag(question)}`;
       B.log(`claude: nothing captured. ${diag}`);
@@ -228,15 +230,17 @@
     while (Date.now() - tStart < Math.min(maxWaitMs, 60000)) {
       const m = location.pathname.match(/\/chat\/([0-9a-f-]{36})/);
       if (m) { conv = m[1]; break; }
+      throwIfLimited();
       await B.sleep(300);
     }
     if (!conv) return { error: `no /chat/<id> url (url=${location.pathname}, hidden=${document.hidden})` };
     const orgs = await orgIds();
     if (!orgs.length) return { error: "no organization id" };
 
-    let org = null, text = "", lastChange = Date.now(), lastStatus = "";
+    let org = null, text = "", lastChange = Date.now(), lastStatus = "", lastApiLimitCheck = 0;
     while (Date.now() - tStart < maxWaitMs) {
       await B.sleep(1500);
+      if (!text) throwIfLimited();
       for (const o of (org ? [org] : orgs)) {
         let r;
         try {
@@ -251,6 +255,11 @@
         const t = last ? messageText(last) : "";
         if (t !== text) { text = t; lastChange = Date.now(); }
         const stableFor = Date.now() - lastChange;
+        if (!text && Date.now() - tStart > 20000 && Date.now() - lastApiLimitCheck > 10000) {
+          lastApiLimitCheck = Date.now();
+          const al = await apiLimit(o);
+          if (al) throw new Error(`rate-limited: ${al.notice}${al.resetsAt ? ` [resetsAt=${al.resetsAt.toISOString()}]` : ""}`);
+        }
         const stopped = !!(last && last.stop_reason);
         const st = data.settings || {};
         const model = { model: data.model || null, thinkingMode: st.thinking_mode ?? data.effective_thinking_mode ?? null, effort: st.effort_level ?? null,
@@ -264,10 +273,95 @@
     return text ? { text, how: "api timeout" } : { error: `api: no assistant text (status ${lastStatus})` };
   }
 
+
+  // ---- Usage limit (free tier) ----
+  // When the account is out of messages, claude.ai shows a notice instead of an answer
+  // ("You are out of free messages until 9:00 PM", "Message limit reached", German UI:
+  // "Nachrichtenlimit erreicht … bis 21:00"), the composer may be disabled and no answer
+  // ever arrives. Without this check every Claude cell burned the full maxWait and ended as
+  // a generic "timeout, response empty". Now the adapter throws
+  // "rate-limited: <notice> [resetsAt=<ISO>]"; the runner pauses Claude until that time
+  // and re-queues the question.
+  // Seen 2026-12-19 (free tier, [role] element): "You are out of free messages until 6:40 PM Upgrade";
+  // conversation API then holds only the human message.
+  const LIMIT_RE = /out of (free )?messages|(usage|message|rate) limit|limit (reached|erreicht)|you'?ve (hit|reached) (your|the)|nachrichtenlimit|nutzungslimit|keine (kostenlosen |weiteren )?nachrichten mehr|too many (requests|messages)|zu viele (anfragen|nachrichten)|resets? (at|in|on)\b|wird (um|am) .* zurückgesetzt/i;
+
+  /** Visible limit notice text, or null. Short lines only, so an answer quoting these words never counts. */
+  function limitNotice() {
+    const els = document.querySelectorAll('[role="alert"], [role="alertdialog"], [role="dialog"], [role="status"], [data-sonner-toast], [data-testid*="limit" i], [class*="limit" i]');
+    for (const el of els) {
+      const t = (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim();
+      if (t && t.length < 400 && LIMIT_RE.test(t)) return t.slice(0, 240);
+    }
+    // The notice often sits above the composer as plain text: scan the short lines of the page
+    // outside any rendered answer.
+    const lines = (document.body?.innerText || "").split("\n");
+    for (const line of lines) {
+      const t = line.trim();
+      if (t.length > 8 && t.length < 200 && LIMIT_RE.test(t) && !document.querySelector(SEL.markdown + ', [data-testid="assistant-message"]')?.innerText?.includes(t)) return t;
+    }
+    return null;
+  }
+
+  const WD = { sun: 0, sunday: 0, sonntag: 0, so: 0, mon: 1, monday: 1, montag: 1, mo: 1, tue: 2, tuesday: 2, dienstag: 2, di: 2,
+    wed: 3, wednesday: 3, mittwoch: 3, mi: 3, thu: 4, thursday: 4, donnerstag: 4, do: 4, fri: 5, friday: 5, freitag: 5, fr: 5,
+    sat: 6, saturday: 6, samstag: 6, sa: 6 };
+
+  /** Reset time from the notice text as a Date, or null. Accepts "9 PM", "9:30 pm", "21:00 Uhr", optional weekday, "in 3 hours". */
+  function parseReset(text) {
+    const t = String(text || "");
+    let m = /\bin\s+(\d+)\s*(hours?|stunden?|std|h)\b(?:\s*(?:and|und)?\s*(\d+)\s*(minutes?|minuten?|min|m)\b)?/i.exec(t);
+    if (m) return new Date(Date.now() + (+m[1] * 60 + (+m[3] || 0)) * 60000);
+    m = /\bin\s+(\d+)\s*(minutes?|minuten?|min)\b/i.exec(t);
+    if (m) return new Date(Date.now() + +m[1] * 60000);
+    m = /\b(\d{1,2})(?:[:.](\d{2}))?\s*([ap])\.?\s?m\.?\b/i.exec(t);
+    let h, min;
+    if (m) { h = (+m[1] % 12) + (m[3].toLowerCase() === "p" ? 12 : 0); min = +m[2] || 0; }
+    else {
+      m = /\b([01]?\d|2[0-3])[:.]([0-5]\d)\b/.exec(t);
+      if (!m) return null;
+      h = +m[1]; min = +m[2];
+    }
+    const d = new Date(); d.setSeconds(0, 0); d.setHours(h, min);
+    const wm = /\b(sun(?:day)?|mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sonntag|montag|dienstag|mittwoch|donnerstag|freitag|samstag)\b/i.exec(t);
+    if (wm) { const add = (WD[wm[1].toLowerCase()] - d.getDay() + 7) % 7; d.setDate(d.getDate() + add); }
+    if (/\b(tomorrow|morgen)\b/i.test(t) && !wm) d.setDate(d.getDate() + 1);
+    if (d.getTime() <= Date.now()) d.setDate(d.getDate() + (wm ? 7 : 1));
+    return d;
+  }
+
+  function limitError(notice) {
+    const r = parseReset(notice);
+    return new Error(`rate-limited: ${notice}${r ? ` [resetsAt=${r.toISOString()}]` : ""}`);
+  }
+  /** Backup for tabs where the notice does not render: /api/organizations/<org>/usage carries a
+   *  message_limit object for free accounts (seen 2026-12-19). Read tolerantly, field names vary. */
+  async function apiLimit(org) {
+    try {
+      const r = await fetch(`/api/organizations/${org}/usage`, { credentials: "include" });
+      if (!r.ok) return null;
+      const ml = (await r.json())?.message_limit;
+      if (!ml || typeof ml !== "object") return null;
+      const exceeded = /exceed|limited|blocked/i.test(String(ml.type || ml.status || "")) || ml.remaining === 0 || ml.exceeded === true;
+      if (!exceeded) return null;
+      const ra = ml.resetsAt ?? ml.resets_at ?? ml.reset_at ?? null;
+      const d = ra == null ? null : new Date(typeof ra === "number" ? (ra < 1e12 ? ra * 1000 : ra) : ra);
+      return { notice: `usage api: ${JSON.stringify(ml).slice(0, 160)}`, resetsAt: d && !isNaN(d) ? d : null };
+    } catch { return null; }
+  }
+
+  function throwIfLimited() { const n = limitNotice(); if (n) throw limitError(n); }
+
   async function ask(question, { maxWaitMs = 300000 } = {}) {
     B.log("claude: locating composer…");
-    const composer = await B.waitForSelector(SEL.composer, { timeoutMs: maxWaitMs });
-    if (!composer) throw new Error("claude composer not found");
+    // Poll in short steps so a usage-limit notice (composer missing or disabled) ends the wait.
+    let composer = null;
+    const tC = Date.now();
+    while (!composer && Date.now() - tC < maxWaitMs) {
+      composer = await B.waitForSelector(SEL.composer, { timeoutMs: 3000 });
+      if (!composer) throwIfLimited();
+    }
+    if (!composer) { throwIfLimited(); throw new Error("claude composer not found"); }
 
     B.log("claude: typing question…");
     await B.setComposerText(composer, question);
@@ -302,7 +396,7 @@
       B.log(`claude: api capture failed: ${api.error}`);
       let fb;
       try { fb = await captureFallback(question, tStart, maxWaitMs); }
-      catch (e) { throw new Error(`${e.message} [api: ${api.error}]`); }
+      catch (e) { if (/^rate-limited:/.test(e.message)) throw e; throw new Error(`${e.message} [api: ${api.error}]`); }
       const { text, how, via } = fb;
       const ms = Date.now() - tStart;
       B.log(`claude: ${how} after ${ms}ms, ${text.length} chars`);
@@ -351,7 +445,7 @@
       }
     }
 
-    if (lastText.length < 1) throw new Error(`claude: timeout, response empty`);
+    if (lastText.length < 1) { throwIfLimited(); throw new Error(`claude: timeout, response empty`); }
     const ms = Date.now() - tStart;
     B.log(`claude: timeout after ${ms}ms, ${lastText.length} chars`);
     return { answer: lastText, durationMs: ms };

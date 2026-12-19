@@ -399,8 +399,17 @@ async function runAskLane(runId, questions, queue, concurrency, config, total, r
       if (rlHit) {
         rlCount[key] = (rlCount[key] || 0) + 1;
         if (rlCount[key] < 3) {
-          await setCooldown(task.cb.id, cooldownMin);
-          send("LOG", { level: "warn", msg: `${task.cb.label}: rate-limit → ${cooldownMin}m cooldown (requeued ${rlCount[key]}/3)` });
+          // An adapter that read the product's reset time appends "[resetsAt=<ISO>]": cool down
+          // until then (+1 min) instead of the fixed cooldown, so a free-tier wall of several
+          // hours does not burn the 3 requeues in 45 minutes. Capped at 8 days (weekly limits).
+          const ra = /\[resetsAt=([^\]\s]+)\]/.exec(res.error || "");
+          const until = ra ? Date.parse(ra[1]) : NaN;
+          const mins = Number.isFinite(until) && until > Date.now()
+            ? Math.min(8 * 24 * 60, Math.max(cooldownMin, Math.ceil((until - Date.now()) / 60000) + 1))
+            : cooldownMin;
+          await setCooldown(task.cb.id, mins);
+          const when = new Date(Date.now() + mins * 60000).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" });
+          send("LOG", { level: "warn", msg: `${task.cb.label}: rate-limit → paused until ${when} (${mins}m${ra ? ", reset time from the page" : ""}; requeued ${rlCount[key]}/3)${res.error ? " · " + res.error.slice(0, 200) : ""}` });
           queue.push(task);                               // requeue to tail; do NOT record
           continue;
         }
