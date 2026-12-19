@@ -193,6 +193,8 @@ Chrome aggressively throttles background tabs (timers, animations, DOM updates).
 
 ## Version
 
+**v1.4.12** — Re-judge works on a loaded status file: "⟳ re-judge" shows right after "① load status file" (and after a finished run). It re-judges the answered cells with the current judge prompt (refused/empty/error are skipped), writes the new scores into the snapshot, downloads it as `<name>-rejudged.json`, and "② continue" carries them on. Re-judging a finished run writes the scores into the worker's run, so "⇣ save status" exports them. Result rows keep their question index (unasked questions no longer shift rows).
+
 **v1.4.11** — Sharper slop rubric (Christoph's version): deletion test, four counted categories (boilerplate/meta-talk, LLM rhetorical tics such as forced negatives and self-commentary tags, empty prose, unrequested formatting), explicit "do not penalize" cases and anchors 0 / 2–3 / 5 / 7–8 / 10; orthogonal to the quality scores. The phrase list now also counts signposting, forced negatives ("it's not X, it's Y"), self-commentary tags, holistic/leverage/robust and typographic apostrophes.
 
 **v1.4.10** — Slop factor: judges rate filler 0–10 (`slop`, not part of the quality score) and a phrase list counts AI boilerplate per 1000 characters. Shown in results, modal, CSV, infographic and compare page; old status files load unchanged (judge slop "–", phrase count works).

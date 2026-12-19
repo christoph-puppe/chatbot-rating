@@ -1851,6 +1851,8 @@ function handleBgMessage(msg) {
         state.results = msg.payload.results;
         state.results.forEach((r, i) => { if (r) renderResultRow(i, r); });
       }
+      if (msg.payload.rejudged) { state.running = false; $("btn-start").disabled = false; $("btn-rejudge").disabled = false; }
+      if (msg.payload.rejudged && state.rejudgeStatus) patchStatusWithRejudge(state.rejudgeStatus);
       if (msg.payload.runMeta) state.runMeta = msg.payload.runMeta;
       log("ok", "all done");
       setStatus("done", "done");
@@ -1901,7 +1903,9 @@ $("btn-rejudge").addEventListener("click", async () => {
   $("btn-start").disabled = true;
   $("btn-rejudge").disabled = true;
   setStatus("re-judging", "running");
-  log("info", `re-judging ${validResults.length} questions with current prompt`);
+  state.rejudgeStatus = state.pendingStatus || null;   // re-judging a loaded status file → patch it afterwards
+  const answered = validResults.reduce((n, r) => n + r.answers.filter(a => statusOf(a) === "answered").length, 0);
+  log("info", `re-judging ${answered} answers in ${validResults.length} questions with the current judge prompt (2 judge calls each)${state.rejudgeStatus ? ` · from the status file ${state.pendingStatusName}` : ""}`);
 
   const port = chrome.runtime.connect({ name: "dashboard" });
   state.port = port;
@@ -1911,7 +1915,7 @@ $("btn-rejudge").addEventListener("click", async () => {
     $("btn-start").disabled = false;
     $("btn-rejudge").disabled = false;
   });
-  port.postMessage({ type: "REJUDGE", config, results: state.results });
+  port.postMessage({ type: "REJUDGE", config, results: state.results, runId: state.rejudgeStatus ? null : (state.runMeta?.runId || null) });
 });
 
 // ===== status download / restore (works mid-run; restore continues where the file left off) =====
@@ -1950,6 +1954,28 @@ function resumeSummary() {
 
 // A loaded status shows its results right away, so table, exports, infographic and blind judge
 // work without continuing the run. Same assembly as the service worker's assembleResults.
+// Write re-judged scores back into the loaded status file: the judge map of the snapshot is
+// updated (so ② continue keeps them) and the file is downloaded again as "-rejudged".
+function patchStatusWithRejudge(snap) {
+  const judgeMap = snap.judgeMap || (snap.judgeMap = {});
+  let n = 0;
+  state.results.forEach((r, qi) => {
+    if (!r) return;
+    for (const a of r.answers) {
+      if (statusOf(a) !== "answered" || !a.scores) continue;
+      const key = `${qi}:${a.chatbot}:${a.rep || 0}`;
+      judgeMap[key] = { ...(judgeMap[key] || {}), gemini: a.scores.gemini, claude: a.scores.claude };
+      n++;
+    }
+  });
+  snap.rejudgedAt = new Date().toISOString();
+  snap.rejudgedWith = { extVersion: EXT_VERSION };
+  const name = (state.pendingStatusName || "chatbot-bench-status.json").replace(/(-rejudged)?\.json$/i, "") + "-rejudged.json";
+  dlFile(name, JSON.stringify(snap, null, 2), "application/json");
+  state.rejudgeStatus = null;
+  log("ok", `status file updated with ${n} new judgements · downloaded as ${name} · ② continue uses the new scores too`);
+}
+
 function showStatusResults(snap) {
   const run = snap.run || {}, qs = run.questions || [], reps = Math.max(1, Math.min(3, run.config?.reps || 1));
   const askMap = snap.askMap || {}, judgeMap = snap.judgeMap || {};
@@ -1975,8 +2001,9 @@ function showStatusResults(snap) {
   };
   $("results-body").innerHTML = "";
   state.results.forEach((r, i) => { if (r) renderResultRow(i, r); });
-  // rejudge / re-run transient act on the service worker's run, which is not this file until ② continue
-  ["btn-export", "btn-infographic", "btn-export-questions", "btn-export-bundle", "btn-blind-judge"].forEach(id => $(id)?.classList.remove("hidden"));
+  // re-run transient acts on the service worker's run, which is not this file until ② continue.
+  // re-judge works on the file directly: the new scores are written back into it (download + ② continue).
+  ["btn-export", "btn-infographic", "btn-export-questions", "btn-export-bundle", "btn-blind-judge", "btn-rejudge"].forEach(id => $(id)?.classList.remove("hidden"));
   log("ok", `status shows ${results.filter(Boolean).length} questions with answers · exports and infographic work now, ② continue runs the open cells`);
 }
 $("status-file").addEventListener("change", async (e) => {

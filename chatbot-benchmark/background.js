@@ -64,7 +64,7 @@ chrome.runtime.onConnect.addListener(port => {
     }
     if (msg.type === "REJUDGE") {
       try {
-        await rejudge(msg.config, msg.results);
+        await rejudge(msg.config, msg.results, msg.runId);
       } catch (e) {
         send("ERROR", { message: String(e?.message || e) });
       } finally {
@@ -1271,7 +1271,11 @@ ANSWER:
 
 // ---------- re-judge existing answers ----------
 
-async function rejudge(config, existingResults) {
+// runId: when it is the run this worker holds (a finished run), the new judgements are written
+// into its judge map too, so "save status" exports them. A loaded status file is patched by the
+// dashboard instead.
+async function rejudge(config, existingResults, runId) {
+  const ownRun = runId && ((await lget(K_RUN)) || {}).runId === runId;
   const results = existingResults.map(r =>
     r ? { ...r, answers: r.answers.map(a => ({ ...a })) } : null
   );
@@ -1282,7 +1286,7 @@ async function rejudge(config, existingResults) {
     if (!results[qi]) continue;
     for (let ci = 0; ci < results[qi].answers.length; ci++) {
       const ar = results[qi].answers[ci];
-      if (ar.error || !ar.answer) continue;
+      if (ar.error || !ar.answer || (ar.status && ar.status !== "answered")) continue;   // judge answered cells only
       judgeTasks.push({ qi, ci, question: results[qi].question, reference: results[qi].reference, ar });
       totalAnswers++;
     }
@@ -1304,12 +1308,13 @@ async function rejudge(config, existingResults) {
     await sleep(2000);
     send("LOG", { level: "debug", msg: `  Q${qi+1}/${ar.chatbot}: gemini=${fmtScore(gScore)} claude=${fmtScore(cScore)}` });
     results[qi].answers[ci] = { ...ar, scores: { gemini: gScore, claude: cScore } };
+    if (ownRun) await serialUpdate(kJudge(runId), m => { m[taskKey(qi, ar.chatbot, ar.rep || 0)] = { gemini: gScore, claude: cScore }; });
     completed++;
     send("PHASE", { phase: "asking", done: completed, total: totalAnswers });
 
     // Check if this question is fully re-judged
     const qResult = results[qi];
-    const allDone = qResult.answers.every(a => a.error || !a.answer || a.scores);
+    const allDone = qResult.answers.every(a => a.error || !a.answer || a.scores);   // (scores are always set; emit per answer)
     if (allDone) {
       send("PARTIAL_RESULT", { index: qi, result: qResult });
     }
@@ -1317,8 +1322,9 @@ async function rejudge(config, existingResults) {
 
   clearInterval(keepAliveInterval);
   usageReport("re-judging");
-  send("RESULTS", { results: results.filter(Boolean) });
-  send("LOG", { level: "ok", msg: "re-judging complete" });
+  // keep the null rows: indices must stay question indices (status files have unasked questions)
+  send("RESULTS", { results, rejudged: true });
+  send("LOG", { level: "ok", msg: `re-judging complete${ownRun ? " · saved into the current run, ⇣ save status exports it" : ""}` });
 }
 
 // ---------- utils ----------
