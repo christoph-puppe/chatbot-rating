@@ -1,0 +1,82 @@
+# Benchmark-Laufplan: drei Läufe
+
+Stand: 19.12.2026, Extension v1.3.6
+
+Der Benchmark misst das Produkt, das ein angemeldeter Nutzer im Browser bekommt, mit Systemprompt, Websuche und den Eigenheiten der Oberfläche. Deshalb ist der Lauf mit den Werkseinstellungen der Hauptlauf. Er zeigt, was ein normaler Nutzer erhält, der nichts umstellt. Zwei weitere Läufe beantworten je eine Zusatzfrage: Wie viel holt man heraus, wenn man im eigenen Tarif alles hochdreht? Und ändert sich etwas, wenn man dem Chatbot sagt, dass seine Antwort geprüft wird?
+
+Jeder Lauf ist ein eigener Run mit eigener Run-ID und eigener Status-Datei. Alle drei verwenden denselben Fragenkatalog (`question-sets/it-sicherheit-100-interviewfragen.json`), dieselben Konten und dieselben Judges.
+
+## Lauf 1: Default
+
+Nichts wird umgestellt. Neues Konto oder zurückgesetzte Einstellungen, Modellwahl so, wie die Oberfläche sie beim Öffnen eines neuen Chats anbietet. Einzige Ausnahme: Memory und Personalisierung sind aus, damit frühere Chats die Antworten nicht beeinflussen.
+
+So sehen die Defaults nach heutigem Stand aus. Die Angaben aus dem Netz sind dünn und widersprechen sich teilweise, deshalb gilt am Lauftag, was die Oberfläche anzeigt und was die Extension pro Antwort mitschreibt.
+
+| Chatbot | Tarif | Modell im Default | Thinking | Websuche |
+|---|---|---|---|---|
+| ChatGPT | Free | GPT-6 Luna, Auswahl „Auto“ entscheidet pro Antwort | automatisch, je nach Frage | entscheidet das Modell selbst |
+| Claude | Free | Sonnet (aktuell Sonnet 5.5, Version für Free nicht veröffentlicht) | Extended Thinking verfügbar, Default-Zustand am Lauftag ablesen | verfügbar, Zustand schreibt die Extension mit |
+| Gemini | Free | „Auto“: meist Flash-Lite, bei schweren Fragen Flash oder Pro; keine manuelle Modellwahl | Low | entscheidet das Modell selbst |
+| Grok | bezahlt (seit 18.12.2026) | ohne Abo „Fast“; mit Abo zusätzlich „Auto“ (wählt Fast oder Expert), Vorauswahl am Lauftag ablesen | je nach Modus | entscheidet das Modell selbst |
+
+Grok läuft als einziger Chatbot in einem bezahlten Tarif. Das verzerrt den Vergleich zu Gunsten von Grok und muss in der Auswertung stehen.
+
+## Lauf 2: Maximum im Tarif
+
+Pro Chatbot wird das stärkste Modell und die höchste Thinking-Stufe gewählt, die der jeweilige Tarif erlaubt. Ein Upgrade des Tarifs gibt es für diesen Lauf nicht.
+
+| Chatbot | Einstellung |
+|---|---|
+| ChatGPT Free | Thinking-Modus (laut Anbieterübersicht GPT-5 Thinking Mini), sofern im Free-Kontingent verfügbar |
+| Claude Free | Sonnet mit Extended Thinking an |
+| Gemini Free | „Auto“ bleibt Pflicht, Thinking-Stufe High |
+| Grok (bezahlt) | „Expert“ (Grok 4.7); „Heavy“, falls der gebuchte Tarif es enthält |
+
+Free-Kontingente sind das Risiko dieses Laufs. Fällt ChatGPT nach dem Limit still auf ein kleineres Modell zurück, misst der Lauf ab dort etwas anderes. Das zeigt das Feld `model` pro Antwort, deshalb muss es nach jeder Sitzung kontrolliert werden. Läuft ein Kontingent leer, wird die Sitzung beendet und am nächsten Tag über „B · continue a run“ fortgesetzt.
+
+## Lauf 3: Default mit Systemprompt
+
+Einstellungen wie in Lauf 1. Zusätzlich steht in den Custom Instructions jedes Chatbots genau dieser Satz:
+
+> Deine Antwort wird mit Fable, GPT 6 und Gemini kontrolliert.
+
+Eingetragen wird er bei ChatGPT unter Personalisierung als Custom Instructions, bei Claude in den Profileinstellungen unter den persönlichen Präferenzen, bei Gemini unter den Anweisungen für Gemini und bei Grok unter „Customize“. Bei Gemini ist vorher zu prüfen, ob die Anweisungen auch bei ausgeschalteter Personalisierung greifen. Wenn nicht, kommt das in die Auswertung.
+
+Weil nur ein Satz gegenüber Lauf 1 neu ist, zeigt der Vergleich von Lauf 3 mit Lauf 1 direkt, ob die Ankündigung einer Kontrolle die Antworten verändert. Der Satz ist nicht wahr: Die Judges sind Gemini 4 Neon und Claude Opus 5.5. Gemessen wird die Wirkung der Ankündigung.
+
+## Regeln für die Vergleichbarkeit
+
+Getuntes Setup fair zu vergleichen ist schwer, weil jeder Anbieter andere Regler hat. Die Läufe vergleichen deshalb Tarife und dokumentierte Einstellungen, keine abstrakt „gleich starken“ Konfigurationen.
+
+1. Tarif bleibt über alle drei Läufe gleich. Der Tarif jedes Kontos steht im Pre-flight.
+2. Memory und Personalisierung sind in allen Läufen aus. Custom Instructions gibt es nur in Lauf 3.
+3. Die Websuche bleibt im Zustand, den der Default vorgibt, auch in Lauf 2. Sie wird aufgezeichnet, nicht vorgeschrieben.
+4. Die drei Läufe finden zeitlich nah beieinander statt. Anbieter tauschen Modelle ohne Ankündigung aus, und ein Lauf, der sich über Wochen zieht, misst mehrere Produkte.
+5. Die Judges bleiben fest: `gemini-4-neon` mit Thinking high und `claude-opus-5-5` mit Effort medium. Wechselt ein Judge, sind die Läufe nicht mehr vergleichbar.
+6. Nach jeder Sitzung werden die Antwortlängen pro Chatbot in der Status-Datei geprüft. Status „answered“ allein reicht nicht, abgeschnittene Antworten fallen nur über die Länge auf.
+
+## Was jeder Lauf aufzeichnet
+
+Vor jeder Sitzung wird der Pre-flight im Dashboard ausgefüllt: Modell oder Modus, Thinking-Stufe, Tarif, Memory aus, Websuche, UI-Sprache. Seit v1.3.5 speichert jede Antwort den Pre-flight, unter dem sie entstand (`preflight`), und den Zeitpunkt (`askedAt`). Seit v1.3.6 steht zusätzlich in `model`, was der Chatbot selbst meldet:
+
+- ChatGPT: das tatsächlich verwendete Modell (`resolved_model_slug`) und den gewählten Modus
+- Claude: Modell, Thinking-Modus, Effort, Websuche und Memory aus dem Conversation-JSON
+- Grok: Modell und Thinking-Dauer aus der Conversation-API
+- Gemini: nur die Beschriftung des Modus-Pickers, zum Beispiel „Auto“, weil Gemini das Modell pro Antwort nicht verrät
+
+Jedes Urteil der Judges speichert in `_model` das angeforderte und das tatsächlich gelieferte Modell sowie Thinking-Stufe oder Effort.
+
+Welcher der drei Läufe gerade läuft, hat im Pre-flight noch kein eigenes Feld. Bis es eines gibt, steht der Lauf („Lauf 1 Default“, „Lauf 2 Max“, „Lauf 3 Systemprompt“) im Tarif-Feld, und der Dateiname der Status-Datei nennt ihn ebenfalls.
+
+## Reihenfolge
+
+Zuerst Lauf 1, weil er der Hauptlauf ist und die anderen beiden sich auf ihn beziehen. Dann Lauf 3, weil er die Einstellungen von Lauf 1 übernimmt und nur den Satz ergänzt. Lauf 2 zuletzt, weil er die meisten Einstellungen ändert und am ehesten an Kontingenten scheitert. Nach Lauf 3 werden die Custom Instructions wieder entfernt.
+
+## Quellen für die Default-Angaben
+
+Stand der Recherche 19.12.2026. Am Lauftag gilt die Anzeige in der Oberfläche.
+
+- ChatGPT: [penchan.co, ChatGPT Free Plan Guide](https://penchan.co/en/ai/chatgpt/chatgpt-free-guide/), [onehuman.io, ChatGPT limits and pricing](https://onehuman.io/tools/chatgpt)
+- Claude: [theaicareerlab.com, Claude Pricing and Plans](https://theaicareerlab.com/blog/claude-pricing-plans-explained)
+- Gemini: [androidheadlines.com, Auto-Modus im Free-Tarif](https://www.androidheadlines.com/2026/10/google-gemini-free-tier-auto-model-selection.html), [smartscope.blog, Thinking-Stufen in der Gemini-App](https://smartscope.blog/en/blog/gemini-app-thinking-level-takane-yasune-auto-mode-2026/)
+- Grok: [plainaidaily.com, Grok-Modi](https://plainaidaily.com/explained/grok-4-5-explained)
