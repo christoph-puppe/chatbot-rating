@@ -406,6 +406,16 @@ async function runAskLane(runId, questions, queue, concurrency, config, total, r
         }
         res.error = "rate-limited (3×)"; res.answer = ""; // give up after 3 so the run terminates
       }
+      // Transient tab failures (nothing sent, page never answered, tab frozen): retry once at the
+      // queue tail in this session instead of recording an error that waits for "continue".
+      if (res.error && /not submitted|no assistant message|never became reachable|ask reply deadline|response empty/i.test(res.error)) {
+        rlCount["t:" + key] = (rlCount["t:" + key] || 0) + 1;
+        if (rlCount["t:" + key] < 2) {
+          send("LOG", { level: "warn", msg: `Q${task.qi + 1}/${task.cb.label}: ${res.error} → requeued once` });
+          queue.push(task);
+          continue;
+        }
+      }
       res.rep = task.rep;
       res.status = M.classifyAnswer(res.answer, res.error);
       const m = await serialUpdate(kAsk(runId), mm => { mm[key] = res; });

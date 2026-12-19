@@ -189,6 +189,8 @@ Chrome aggressively throttles background tabs (timers, animations, DOM updates).
 
 ## Version
 
+**v1.3.7** — Grok: the adapter now verifies that the question was actually sent (new `/c/<id>` URL or the message in the transcript) and retypes/resubmits up to 3 times. Failed cells ("no assistant message appeared", each a full 300 s timeout) were tabs where nothing was ever sent. A Grok limit notice throws `rate-limited: …` (cooldown + requeue), errors now carry the API reason, and transient tab failures are requeued once within the session.
+
 **v1.3.6** — Model per answer for all four bots (`model` on each answer): Claude from the conversation JSON (model, thinking mode, effort, web search, memory mode), ChatGPT from its conversation JSON (resolved `model_slug`, selected mode), Grok from `load-responses` (model, thinking time), Gemini from the mode picker label (e.g. Auto).
 
 **v1.3.5** — Pre-flight gets a *thinking level* field. Every answer stores the pre-flight it ran under (`preflight`) and `askedAt`; continuing a run applies today's pre-flight to the new session.

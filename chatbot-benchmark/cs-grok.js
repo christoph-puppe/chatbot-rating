@@ -135,30 +135,95 @@
     return text ? { text, how: "api timeout" } : { error: `api: no assistant text (${lastStatus})` };
   }
 
+  function isDisabled(btn) {
+    return !!btn && (btn.disabled || btn.getAttribute("aria-disabled") === "true");
+  }
+
+  function pressEnter(el) {
+    if (!el) return;
+    el.focus();
+    for (const type of ["keydown", "keypress", "keyup"])
+      el.dispatchEvent(new KeyboardEvent(type, { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+  }
+
+  // Proof that the question went out: grok.com moves a new chat to /c/<id>, or our own
+  // message (or any assistant message) shows up in the transcript.
+  function wasSubmitted(question) {
+    if (/\/c\/[0-9a-f-]{36}/.test(location.pathname)) return true;
+    if (document.querySelector(SEL.assistantMsg)) return true;
+    const head = question.trim().slice(0, 40);
+    for (const el of document.querySelectorAll('[data-testid="user-message"], .message-bubble')) {
+      if ((el.textContent || "").includes(head)) return true;
+    }
+    return false;
+  }
+
+  // Grok's usage-limit / error notice (toast, alert or dialog) that appears instead of an answer.
+  const LIMIT_RE = /rate limit|you'?ve (hit|reached)|limit (reached|erreicht)|too many (requests|messages)|zu viele|try again (later|in)|später erneut|higher usage limits/i;
+  function limitNotice() {
+    for (const el of document.querySelectorAll('[data-sonner-toast], [role="alert"], [role="dialog"], [role="alertdialog"]')) {
+      const t = (el.innerText || el.textContent || "").trim();
+      if (t && LIMIT_RE.test(t)) return t.replace(/\s+/g, " ").slice(0, 240);
+    }
+    return null;
+  }
+
   async function ask(question, { maxWaitMs = 300000 } = {}) {
     B.log("grok: locating composer…");
-    const composer = await B.waitForSelector(SEL.composer, { timeoutMs: maxWaitMs });
-    if (!composer) throw new Error("grok composer not found");
-
-    B.log("grok: typing question…");
-    await B.setComposerText(composer, question);
-    await B.sleep(400);
-
-    B.log("grok: submitting…");
-    sawGenerating = false;
+    // v1.3.7: type + submit, then VERIFY the question went out. Failed cells (~1 in 5, each a
+    // full 300 s timeout ending in "no assistant message appeared") were tabs where nothing was
+    // ever sent: grok.com re-mounts the composer while a fresh tab hydrates (worse with many tabs
+    // open), the typed text is lost, the submit button stays disabled and the click does nothing.
+    // Now: up to 3 attempts, each waits for proof of submission (/c/<id> URL or our message in
+    // the transcript); a Grok limit notice throws "rate-limited: …" so the runner cools down.
     const tStart = Date.now();
-    let submitBtn = B.pickOne(SEL.submitBtn);
+    sawGenerating = false;
+    let lastDiag = "";
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      const composer = await B.waitForSelector(SEL.composer, { timeoutMs: 30000 });
+      if (!composer) { lastDiag = "composer not found"; continue; }
+      const have = (composer.innerText || composer.value || "").trim();
+      if (!have.startsWith(question.trim().slice(0, 20))) {
+        B.log(`grok: typing question… (attempt ${attempt})`);
+        await B.setComposerText(composer, question);
+      }
+      await B.sleep(600);
 
-    while (submitBtn && (submitBtn.disabled || submitBtn.getAttribute("aria-disabled") === "true") && Date.now() - tStart < 5000) {
-      await B.sleep(150);
-      submitBtn = B.pickOne(SEL.submitBtn);
+      let submitBtn = B.pickOne(SEL.submitBtn);
+      const tBtn = Date.now();
+      while (submitBtn && isDisabled(submitBtn) && Date.now() - tBtn < 8000) {
+        await B.sleep(200);
+        submitBtn = B.pickOne(SEL.submitBtn);
+      }
+      B.log(`grok: submitting… (attempt ${attempt}, button ${submitBtn ? (isDisabled(submitBtn) ? "disabled" : "ok") : "missing"})`);
+      if (submitBtn && !isDisabled(submitBtn)) B.realClick(submitBtn);
+      else pressEnter(B.pickOne(SEL.composer) || composer);
+
+      const tSub = Date.now();
+      while (Date.now() - tSub < 20000) {
+        await B.sleep(400);
+        const notice = limitNotice();
+        if (notice) throw new Error("rate-limited: " + notice);
+        if (wasSubmitted(question)) { lastDiag = ""; break; }
+      }
+      if (wasSubmitted(question)) break;
+      let c2 = B.pickOne(SEL.composer);
+      if (c2 && !(c2.innerText || "").trim()) {
+        // Composer emptied = the send most likely went through on a slow page. Wait longer
+        // instead of typing again, which would post the question twice.
+        B.log("grok: composer cleared but no proof of submission yet — waiting");
+        const tMore = Date.now();
+        while (Date.now() - tMore < 40000 && !wasSubmitted(question)) await B.sleep(500);
+        if (wasSubmitted(question)) break;
+        c2 = B.pickOne(SEL.composer);
+      }
+      lastDiag = `composer ${c2 ? ((c2.innerText || "").trim() ? "still holds text" : "empty") : "missing"}, button ${submitBtn ? (isDisabled(submitBtn) ? "disabled" : "enabled") : "missing"}, url=${location.pathname}`;
+      B.log(`grok: not submitted (${lastDiag}) — retrying`);
     }
-
-    if (submitBtn) {
-      B.realClick(submitBtn);
-    } else {
-      composer.focus();
-      composer.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true }));
+    if (!wasSubmitted(question)) {
+      const notice = limitNotice();
+      if (notice) throw new Error("rate-limited: " + notice);
+      throw new Error(`grok: question not submitted after 3 attempts (${lastDiag})`);
     }
 
     const api = await captureViaApi(tStart, maxWaitMs);
@@ -168,11 +233,12 @@
       return { answer: api.text, durationMs: ms, capture: api.how, model: api.model || null };
     }
     B.log(`grok: api capture failed (${api.error}) — falling back to the DOM`);
+    const apiErr = api.error;
 
     B.log("grok: waiting for assistant message…");
     // Wait for either the explicit message wrapper or the markdown body
     const msg = await B.waitForSelector([SEL.assistantMsg, SEL.msgBody], { timeoutMs: Math.max(0, maxWaitMs - (Date.now() - tStart)) });
-    if (!msg) throw new Error("grok: no assistant message appeared");
+    if (!msg) throw new Error(`grok: no assistant message appeared (${apiErr})`);
 
     B.log("grok: watching for completion…");
     let lastText = "";
@@ -209,7 +275,7 @@
       }
     }
 
-    if (lastText.length < 1) throw new Error(`grok: timeout, response empty`);
+    if (lastText.length < 1) throw new Error(`grok: timeout, response empty (${apiErr})`);
     const ms = Date.now() - tStart;
     B.log(`grok: timeout after ${ms}ms, ${lastText.length} chars`);
     return { answer: lastText, durationMs: ms };
