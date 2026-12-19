@@ -125,6 +125,45 @@ async function getCooldowns() {
   for (const c of CHATBOTS) out[c.id] = got[kCool(c.id)] || 0;
   return out;
 }
+// ---------- free-tier quota measurement (v1.4.7) ----------
+// Counts the answers each product gave since its last usage-limit reset. When the limit hits,
+// one entry goes to cb_limit_log: how many answers the account got in that window, from when,
+// until when it is blocked. That measures "how many questions does a free account get".
+// Survives across runs (chrome.storage), exported in every status file as limitLog.
+const kUsage = botId => "cb_usage_" + botId;   // {count, since, chars}
+const K_LIMIT_LOG = "cb_limit_log";
+async function countAnswer(runId, botId, res) {
+  let u = await lget(kUsage(botId));
+  if (!u) {
+    // First count on this install: if a past pause tells when the last window began, seed the
+    // counter from this run's answers since then; otherwise the first window is marked partial.
+    const coolUntil = (await getCooldowns())[botId] || 0;
+    u = { count: 0, since: null, chars: 0, partial: !coolUntil };
+    if (coolUntil) {
+      const prev = Object.values((await lget(kAsk(runId))) || {})
+        .filter(a => a.chatbot === botId && !a.error && a.answer && a.askedAt && Date.parse(a.askedAt) >= coolUntil - 60000 && a !== res)
+        .sort((a, b) => a.askedAt.localeCompare(b.askedAt));
+      // the current answer is already in the map: leave it out, it is counted below
+      const mine = prev.filter(a => a.askedAt !== res.askedAt);
+      u.count = mine.length; u.chars = mine.reduce((n, a) => n + a.answer.length, 0); u.since = mine[0]?.askedAt || null;
+    }
+  }
+  if (!u.count) u.since = res.askedAt || new Date().toISOString();
+  u.count++; u.chars = (u.chars || 0) + (res.answer || "").length;
+  await lset(kUsage(botId), u);
+}
+async function recordLimitHit(cb, res, resetsAtIso, tier) {
+  const u = (await lget(kUsage(cb.id))) || { count: 0, since: null, chars: 0 };
+  const entry = { bot: cb.id, tier: tier || null, partial: !!u.partial, hitAt: new Date().toISOString(), answers: u.count, since: u.since,
+    answerChars: u.chars || 0, resetsAt: resetsAtIso || null, notice: String(res.error || res.answer || "").slice(0, 200) };
+  const log = (await lget(K_LIMIT_LOG)) || [];
+  log.push(entry);
+  await lset(K_LIMIT_LOG, log.slice(-200));
+  await lset(kUsage(cb.id), { count: 0, since: null, chars: 0, partial: false });
+  const t = iso => iso ? new Date(iso).toLocaleString([], { weekday: "short", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "?";
+  send("LOG", { level: "warn", msg: `${cb.label}${tier ? " (" + tier + ")" : ""}: usage limit after ${u.count}${u.partial ? "+ (counting began mid-window)" : ""} answers since ${t(u.since)} · blocked until ${t(resetsAtIso)}${u.since && resetsAtIso ? ` · window ≈ ${((Date.parse(resetsAtIso) - Date.parse(u.since)) / 3600000).toFixed(1)} h` : ""}` });
+}
+
 async function setCooldown(botId, minutes) { await lset(kCool(botId), Date.now() + minutes * 60000); }
 // optional per-product msgs/hour cap (config.msgsPerHour; 0 = off)
 async function paceProduct(botId, cap) {
@@ -460,6 +499,9 @@ async function runAskLane(runId, questions, queue, concurrency, config, total, r
           const mins = Number.isFinite(until) && until > Date.now()
             ? Math.min(8 * 24 * 60, Math.max(cooldownMin, Math.ceil((until - Date.now()) / 60000) + 1))
             : cooldownMin;
+          // first hit of this window (other workers may hit the same wall moments later)
+          if (((await getCooldowns())[task.cb.id] || 0) <= Date.now())
+            await recordLimitHit(task.cb, res, Number.isFinite(until) ? new Date(until).toISOString() : null, config.productConfig?.[task.cb.id]?.plan || null);
           await setCooldown(task.cb.id, mins);
           // v1.4.6: defer the bot's other asks at once instead of letting each tab run into the
           // same wall for the full maxWait; their failures are requeued below without counting.
@@ -491,6 +533,7 @@ async function runAskLane(runId, questions, queue, concurrency, config, total, r
       res.rep = task.rep;
       res.status = M.classifyAnswer(res.answer, res.error);
       const m = await serialUpdate(kAsk(runId), mm => { mm[key] = res; });
+      if (!res.error && res.answer) await countAnswer(runId, task.cb.id, res);
       send("LOG", { level: res.error ? "err" : (res.status === "answered" ? "ok" : "warn"),
         msg: `Q${task.qi + 1}/${task.cb.label}${reps > 1 ? "#" + task.rep : ""}: ${res.error || res.status + " · " + (res.answer || "").length + " chars" + (res.capture ? " · " + res.capture : "")}` });
       send("PHASE", { phase: "asking", done: Object.keys(m).length, total });
@@ -677,6 +720,7 @@ async function exportState() {
     },
     run: { ...run, config: stripKeys(run.config) },
     qMap: qMap || {}, askMap: askMap || {}, judgeMap: judgeMap || {},
+    limitLog: (await lget(K_LIMIT_LOG)) || [],
   };
 }
 

@@ -191,6 +191,8 @@ Chrome aggressively throttles background tabs (timers, animations, DOM updates).
 
 ## Version
 
+**v1.4.7** — Free-tier quota measurement: the extension counts each product's answers since its last usage-limit reset (`cb_usage_<bot>`, survives runs). When the limit hits, it logs "<Bot>: usage limit after N answers since … · blocked until … · window ≈ X h" and stores the entry in `cb_limit_log`, exported as `limitLog` in every status file. The first window after installing is seeded from the current run's answers since the bot's last pause, otherwise marked partial.
+
 **v1.4.6** — When one cell hits a bot's usage limit, the bot's other asks in flight are cut short (their tabs closed) and requeued without counting, instead of each running into the same wall for the full maxWait.
 
 **v1.4.5** — Grok hung on the credits notice in 1.4.4: the toast disappears after a few seconds and polling in a throttled background tab missed it. A MutationObserver now remembers the first notice, `[role=status]` and plain banner lines ("You've used all your credits", "Resets Fri, Dec 25") count too, and a finished assistant response without text (`partial=false`, nothing in flight) ends the cell after 15 s instead of waiting the full maxWait.
