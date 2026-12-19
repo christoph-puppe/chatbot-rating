@@ -68,6 +68,19 @@ Jedes Urteil der Judges speichert in `_model` das angeforderte und das tatsächl
 
 Welcher der drei Läufe gerade läuft, hat im Pre-flight noch kein eigenes Feld. Bis es eines gibt, steht der Lauf („Lauf 1 Default“, „Lauf 2 Max“, „Lauf 3 Systemprompt“) im Tarif-Feld, und der Dateiname der Status-Datei nennt ihn ebenfalls.
 
+## Infografik pro Lauf
+
+Jeder Lauf bekommt eine eigene Infografik, exportiert über den bestehenden Infografik-Button. Sie zeigt nur diesen Lauf. Vergleiche zwischen den Läufen gehören nicht hinein, die Unterschiede zwischen Lauf 1, 2 und 3 werden getrennt ausgewertet.
+
+Die heutige Infografik besteht aus Ranking, Antwortzeiten und Heatmap. Dazu kommen zwei Textteile:
+
+- **Einleitung zum Testaufbau.** Sie entsteht aus den Daten des Laufs: welcher Lauf es ist, Fragenkatalog und Anzahl der Fragen, Zeitraum laut `askedAt`, pro Chatbot Tarif, Modell, Thinking-Stufe, Websuche und Memory aus dem Pre-flight, ergänzt um das, was `model` pro Antwort tatsächlich gemeldet hat. Weichen Pre-flight und gemeldetes Modell voneinander ab, steht das in der Einleitung. Dazu die Judges mit Modell und Stufe aus `_model`. In Lauf 3 steht der Satz aus den Custom Instructions wörtlich in der Einleitung.
+- **Zusammenfassung.** Sie wird beim Export durch einen API-Call erzeugt. Der Systemprompt enthält die Regeln aus dem Skill `cp-schreibstil`: Leser zuerst, ganze Sätze, keine KI- und Beraterfloskeln, keine erzwungenen Negationen, klares Urteil am Ende. Der Call bekommt nur die aggregierten Zahlen des Laufs (Ranking mit Konfidenzintervall, Antwortzeiten, Antwortlängen, Fehler, Verweigerungen, Judge-Konflikte) und den Testaufbau. Er darf nichts behaupten, was nicht in diesen Daten steht. Unter der Zusammenfassung stehen Modell und Zeitpunkt des Calls.
+
+Für den Call bietet sich Claude Opus 5.5 an, weil der Schlüssel für den Claude-Judge schon im Dashboard liegt. Der Stil-Prompt soll im Dashboard editierbar sein wie der Judge-Prompt. Das Repository ist öffentlich, deshalb gehört nur eine gekürzte Fassung der Stilregeln als Default ins Repository, nicht der vollständige Skill.
+
+Beim Umbau fällt auch eine Altlast weg: `buildInfographicData()` trägt als Quelle noch fest „Hacker News front page“ ein. Die Quelle muss der Name des Fragenkatalogs sein.
+
 ## Reihenfolge
 
 Zuerst Lauf 1, weil er der Hauptlauf ist und die anderen beiden sich auf ihn beziehen. Dann Lauf 3, weil er die Einstellungen von Lauf 1 übernimmt und nur den Satz ergänzt. Lauf 2 zuletzt, weil er die meisten Einstellungen ändert und am ehesten an Kontingenten scheitert. Nach Lauf 3 werden die Custom Instructions wieder entfernt.
