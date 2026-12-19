@@ -238,7 +238,7 @@ const RUN_PRESETS = {
     claude:  { modelLabel: "Sonnet 5.5", level: "Extended Thinking", search: "on" },
     chatgpt: { modelLabel: "Thinking", level: "Thinking", search: "unknown" },
     gemini:  { modelLabel: "Auto", level: "High", search: "unknown" },
-    grok:    { modelLabel: "Expert (Grok 4.7)", level: "Expert", search: "unknown" },
+    grok:    { modelLabel: "Fast", level: "Fast", search: "unknown" },   // free account: only "Fast" selectable (2026-12-19)
   },
 };
 const PRESET_PLAN = { claude: "free", chatgpt: "free", gemini: "free", grok: "free" };   // all free since the fresh accounts of 2026-12-19

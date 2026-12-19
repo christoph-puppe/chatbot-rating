@@ -546,6 +546,31 @@ async function runAsking(run, questions) {
   await driverPatch({ phase: "judging" });
 }
 
+// v1.4.21: does what the bot reports match the pre-flight? The pre-flight is typed by hand and
+// the adapters do not switch modes, so a "max" run silently ran the defaults (Grok grok-3,
+// ChatGPT gpt-6-mini, Claude thinking auto with memory on). Only what a bot really reports is
+// compared; the rest is recorded (res.modelCheck.reported) and logged once per bot.
+const modelWarned = new Set();
+function modelCheck(botId, pf, model) {
+  const reported = model ? Object.entries(model).filter(([, v]) => v != null && typeof v !== "object").map(([k, v]) => `${k}=${v}`).join(" ") : "";
+  const expected = [pf?.modelLabel, pf?.level, pf?.memoryOff ? "memory off" : null].filter(Boolean).join(" / ");
+  if (!pf || !model) return { expected, reported, mismatch: false, unchecked: true };
+  const want = `${pf.modelLabel || ""} ${pf.level || ""}`.toLowerCase();
+  const name = String(model.model || "").toLowerCase();
+  const issues = [];
+  const version = (want.match(/\d+(?:[.,]\d+)?/g) || []).map(v => v.replace(/[.,]/, "-"));
+  if (botId === "claude") {
+    if (/extended|thinking/.test(want) && !/extended|on|enabled|true/i.test(String(model.thinkingMode || ""))) issues.push(`thinking ${model.thinkingMode || "?"}`);
+    if (pf.memoryOff && /enabled|on|true/i.test(String(model.memory || ""))) issues.push("memory on");
+    for (const v of version) if (!name.includes(v)) issues.push(`model ${model.model}`);
+  } else if (botId === "chatgpt") {
+    if (/thinking/.test(want) && !/thinking|o\d/.test(name)) issues.push(`model ${model.model} (selected ${model.selected || "?"})`);
+  } else if (botId === "grok") {
+    for (const v of version) if (!name.includes(v)) issues.push(`model ${model.model}`);
+  }
+  return { expected, reported, mismatch: issues.length > 0, issues };
+}
+
 // Worker pool that honours per-product rate-limit cooldowns and requeues on a rate-limit cue.
 // The task pick (scan + splice) is synchronous so concurrent workers never grab the same task.
 async function runAskLane(runId, questions, queue, concurrency, config, total, reps) {
@@ -669,6 +694,16 @@ async function runAskLane(runId, questions, queue, concurrency, config, total, r
       }
       res.rep = task.rep;
       res.status = M.classifyAnswer(res.answer, res.error);
+      if (!res.error && res.answer) {
+        res.modelCheck = modelCheck(task.cb.id, res.preflight, res.model);
+        if (res.modelCheck.mismatch && !modelWarned.has(task.cb.id)) {
+          modelWarned.add(task.cb.id);
+          send("LOG", { level: "warn", msg: `${task.cb.label}: pre-flight says "${res.modelCheck.expected}", the bot reports "${res.modelCheck.reported}" (${res.modelCheck.issues.join(", ")}) · the setting is not applied` });
+        } else if (!modelWarned.has("seen:" + task.cb.id)) {
+          modelWarned.add("seen:" + task.cb.id);
+          send("LOG", { level: "info", msg: `${task.cb.label}: reports ${res.modelCheck.reported || "no model info"} · pre-flight ${res.modelCheck.expected || "—"}` });
+        }
+      }
       const m = await serialUpdate(kAsk(runId), mm => { mm[key] = res; });
       if (!res.error && res.answer) await countAnswer(runId, task.cb.id, res);
       send("LOG", { level: res.error ? "err" : (res.status === "answered" ? "ok" : "warn"),
