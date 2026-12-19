@@ -155,6 +155,23 @@ function serialUpdate(key, mutate) {
   return p;
 }
 function patchRun(patch) { return serialUpdate(K_RUN, r => Object.assign(r, patch)); }
+// Run-state writes made BY the driver (phase, questions, session pick, finish). A superseded
+// driver must not write them: in 1.4.2 the old driver's ask lane ended early and its
+// "phase: judging" overwrote the restored run, which then skipped all open cells.
+// The generation is checked again after the read so a write-back never clobbers a restore.
+function driverPatch(patch) {
+  if (superseded()) return Promise.resolve(null);
+  const p = _writeChain.then(async () => {
+    if (superseded()) return null;
+    const m = (await lget(K_RUN)) || {};
+    if (superseded()) return null;
+    Object.assign(m, patch);
+    await lset(K_RUN, m);
+    return m;
+  });
+  _writeChain = p.catch(() => {});
+  return p;
+}
 
 let driverLive = false;
 let currentRunId = null;   // the run the live driver belongs to; a new run supersedes an old driver
@@ -313,7 +330,7 @@ async function prepareQuestions(run) {
     let articles = run.articles;
     if (!articles) {
       articles = await fetchNews(config.source, config.count);
-      await patchRun({ articles });
+      await driverPatch({ articles });
       send("LOG", { level: "ok", msg: `fetched ${articles.length} articles` });
     }
     send("PHASE", { phase: "news", done: 1, total: 1 });
@@ -338,9 +355,9 @@ async function prepareQuestions(run) {
   // compact to a contiguous, stable questions array, then transition to asking
   const finalMap = (await lget(kQ(runId))) || {};
   const questions = Object.keys(finalMap).map(Number).sort((a, b) => a - b).map(k => finalMap[k]).filter(Boolean);
-  if (!questions.length) { await patchRun({ state: "error" }); throw new Error("no questions generated"); }
+  if (!questions.length) { await driverPatch({ state: "error" }); throw new Error("no questions generated"); }
   const questionSetSha256 = await M.sha256Hex(questions.map(q => q.question).join("\n"));
-  await patchRun({ questions, phase: "asking", questionSetSha256, methodsVersion: M.METHODS_VERSION });
+  await driverPatch({ questions, phase: "asking", questionSetSha256, methodsVersion: M.METHODS_VERSION });
 }
 
 // ---------- phase: asking (fresh tab per question × chatbot) ----------
@@ -361,7 +378,7 @@ async function runAsking(run, questions) {
       const askMap = (await lget(kAsk(runId))) || {};
       const open = qis.filter(qi => CHATBOTS.some(cb => Array.from({ length: reps }, (_, r) => r).some(r => !askMap[taskKey(qi, cb.id, r)])));
       run.sessionQis = open.slice(0, config.sessionQuestions);
-      await patchRun({ sessionQis: run.sessionQis });
+      await driverPatch({ sessionQis: run.sessionQis });
       send("LOG", { level: "info", msg: `this session: questions ${run.sessionQis.map(q => q + 1).join(", ") || "none"} · ${open.length - run.sessionQis.length} still open after it` });
     }
     qis = run.sessionQis;
@@ -371,7 +388,7 @@ async function runAsking(run, questions) {
     for (const cb of CHATBOTS)
       for (let rep = 0; rep < reps; rep++) queue.push({ qi, cb, rep });
   await runAskLane(runId, questions, queue, concurrency, config, total, reps);
-  await patchRun({ phase: "judging" });
+  await driverPatch({ phase: "judging" });
 }
 
 // Worker pool that honours per-product rate-limit cooldowns and requeues on a rate-limit cue.
@@ -581,7 +598,7 @@ async function finishRun(run, questions) {
   const reps = repsOf(run.config);
   const asked = qi => CHATBOTS.some(cb => askMap[taskKey(qi, cb.id, 0)]);
   const openQ = questions.filter((_, qi) => !asked(qi)).length;
-  await patchRun({ state: openQ ? "paused" : "done", finished: new Date().toISOString(), sessionQis: null });
+  await driverPatch({ state: openQ ? "paused" : "done", finished: new Date().toISOString(), sessionQis: null });
   const run2 = (await lget(K_RUN)) || run;
   // Questions not asked yet (later sessions) are left out of the results instead of empty rows.
   const results = assembleResults(questions, askMap, judgeMap, reps).map((r, qi) => asked(qi) ? r : null);
