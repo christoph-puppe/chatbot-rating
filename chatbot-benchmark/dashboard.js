@@ -701,39 +701,96 @@ function buildSetupHtml(setup, questionCount) {
   const missingNote = missing.length ? `<p>Für ${missing.join(", ")} liegt keine Modellmeldung pro Antwort vor. Dort gilt nur der Pre-flight.</p>` : "";
   const j = (xs, fallback) => xs.length ? xs.map(x => e(x.label)).join(", ") : fallback;
   const judges = `<p>Bewertet haben ${j(setup.judges.gemini, "gemini-4-neon")} und ${j(setup.judges.claude, "claude-opus-5-5")}. Ein Judge bewertet nie ein Produkt aus seiner eigenen Modellfamilie; der Score ist der Mittelwert aus Vollständigkeit und Präzision auf einer Skala von 0 bis 10.</p>`;
-  return `${intro}${ci}
+  const prose = `${intro}${ci}${mixedNote}${missingNote}${judges}`;
+  return { prose, table: `
   <table class="setup-table">
     <thead><tr><th>Chatbot</th><th>Tarif</th><th>Modell laut Pre-flight</th><th>Thinking</th><th>gemeldet pro Antwort</th><th>Websuche</th><th>Memory</th></tr></thead>
     <tbody>${rows}</tbody>
-  </table>${mixedNote}${missingNote}${judges}`;
+  </table>` };
 }
 
-// The summary paragraphs, written by Claude from the aggregated numbers only.
-async function generateSummary(data) {
-  const key = $("claude-key")?.value?.trim();
-  if (!key) throw new Error("Anthropic API key missing");
-  const facts = {
-    lauf: data.setup.runLabel, customInstructions: data.setup.customInstructions || null,
-    fragenkatalog: data.setup.questionSet, fragen: data.questionCount,
-    zeitraum: { von: data.setup.from, bis: data.setup.to },
+// Statistics for the written texts, computed here so the model only words them.
+function buildFacts(data) {
+  const valid = state.results.filter(Boolean);
+  const r2 = v => v == null ? null : +v.toFixed(2);
+  const mean = xs => xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null;
+  const share = (xs, f) => xs.length ? +(100 * xs.filter(f).length / xs.length).toFixed(0) : null;
+  const m = data.manifest || {};
+  const perBot = {};
+  for (const cb of CHATBOTS) {
+    const clean = M.cleanJudgesFor(cb);
+    const comp = [], prec = [], cells = [], gap = [];
+    for (const r of valid) {
+      const entries = answersFor(r, cb);
+      if (!entries.length) continue;
+      const c = cellAggregate(r.question, cb, entries);
+      if (c.clean != null) cells.push(c.clean);
+      for (const a of entries) {
+        if (statusOf(a) !== "answered") continue;
+        for (const j of clean) { const v = a.scores?.[j]; if (v && !v.error && typeof v.completeness === "number") { comp.push(v.completeness); prec.push(v.precision); } }
+        const g = avgScore(a.scores?.gemini), k = avgScore(a.scores?.claude);
+        if (g != null && k != null) gap.push(Math.abs(g - k));
+      }
+    }
+    const rk = data.ranking.find(x => x.id === cb) || {};
+    perBot[CHATBOT_LABELS[cb]] = {
+      platz: data.ranking.findIndex(x => x.id === cb) + 1,
+      score: r2(rk.avg), ci95: rk.ci95 ? rk.ci95.map(r2) : null, scoreBeideJudges: r2(rk.rawAvg),
+      vollstaendigkeit: r2(mean(comp)), praezision: r2(mean(prec)),
+      anteilAb8Prozent: share(cells, v => v >= 8), anteilUnter5Prozent: share(cells, v => v < 5),
+      bewertet: rk.n, verweigert: rk.refused, fehler: rk.errors, manuellBewertet: rk.userN,
+      medianSekunden: rk.medTimeMs != null ? +(rk.medTimeMs / 1000).toFixed(1) : null, medianZeichen: rk.medLength,
+      mittlereAbweichungDerJudges: r2(mean(gap)),
+      ausgeschlosseneJudges: rk.conflicted,
+    };
+  }
+  const ci = data.ranking.filter(x => x.ci95);
+  const overlaps = [];
+  for (let i = 0; i + 1 < ci.length; i++)
+    if (ci[i].ci95[0] <= ci[i + 1].ci95[1]) overlaps.push(`${ci[i].label} und ${ci[i + 1].label}`);
+  return {
+    lauf: { name: data.setup.runLabel, kennung: data.setup.run || null,
+      bedeutung: { default: "Werkseinstellungen der Weboberfläche, wie ein normaler Nutzer sie bekommt", max: "stärkstes Modell und höchste Thinking-Stufe, die der jeweilige Tarif erlaubt", sysprompt: "Werkseinstellungen plus ein Satz in den Custom Instructions" }[data.setup.run] || null,
+      customInstructions: data.setup.customInstructions || null },
+    fragen: { quelle: data.source, fragenkatalog: data.setup.questionSet, anzahl: data.questionCount,
+      mitReferenzantwort: valid.filter(r => r.reference).length, wiederholungenProFrage: m.reps || 1,
+      zeitraum: { von: data.setup.from, bis: data.setup.to } },
+    durchfuehrung: "Jede Frage wurde über die Weboberfläche jedes Chatbots in einem neuen Chat gestellt, mit dem Konto und Tarif aus dem Testaufbau.",
     testaufbau: Object.fromEntries(CHATBOTS.map(cb => {
       const b = data.setup.perBot[cb], pf = b.preflight || {};
-      return [b.label, { tarif: pf.plan || null, modellPreflight: pf.modelLabel || null, thinking: pf.level || null,
+      return [b.label, { tarif: pf.plan || null, modellLautPreflight: pf.modelLabel || null, thinking: pf.level || null,
         websuche: pfSearch(pf.search), memoryAus: !!pf.memoryOff, gemeldetProAntwort: b.reported }];
     })),
-    judges: data.setup.judges,
-    ergebnis: data.ranking.map((r, i) => ({ platz: i + 1, chatbot: r.label,
-      score: r.avg != null ? +r.avg.toFixed(2) : null, ci95: r.ci95, scoreBeideJudges: r.rawAvg != null ? +r.rawAvg.toFixed(2) : null,
-      bewertet: r.n, verweigert: r.refused, fehler: r.errors,
-      medianSekunden: r.medTimeMs != null ? +(r.medTimeMs / 1000).toFixed(1) : null, medianZeichen: r.medLength,
-      ausgeschlosseneJudges: r.conflicted })),
+    bewertung: { judges: data.setup.judges, skala: "0 bis 10, Mittelwert aus Vollständigkeit und Präzision",
+      score: "sauberer Score: ohne Judge aus derselben Modellfamilie wie das bewertete Produkt", konfidenzintervall: "95 %, Bootstrap über die Fragen" },
+    ergebnisProChatbot: perBot,
+    ueberlappendeIntervalleBenachbarterPlaetze: overlaps,
   };
+}
+
+// Introduction and summary in one call: the model words the facts above, it computes nothing.
+async function generateTexts(data) {
+  const key = $("claude-key")?.value?.trim();
+  if (!key) throw new Error("Anthropic API key missing");
+  const facts = buildFacts(data);
   const body = {
     model: SUMMARY_MODEL, max_tokens: 16000,
-    output_config: { effort: "medium" },
+    output_config: {
+      effort: "medium",
+      format: { type: "json_schema", schema: { type: "object", additionalProperties: false, required: ["einleitung", "zusammenfassung"],
+        properties: { einleitung: { type: "string" }, zusammenfassung: { type: "string" } } } },
+    },
     fallbacks: "default",
     system: $("summary-prompt")?.value?.trim() || DEFAULT_SUMMARY_PROMPT,
-    messages: [{ role: "user", content: `Schreibe die Zusammenfassung dieses Benchmark-Laufs. Score ist der saubere Score ohne Judge aus derselben Modellfamilie, ci95 sein 95-%-Bootstrap-Konfidenzintervall. Antworte nur mit dem Text der Zusammenfassung.\n\n${JSON.stringify(facts, null, 2)}` }],
+    messages: [{ role: "user", content: `Schreibe zwei Texte für die Infografik dieses Benchmark-Laufs. Alle Zahlen sind fertig berechnet; übernimm sie, rechne nichts neu und ergänze nichts, was nicht in den Daten steht.
+
+einleitung: Was für ein Lauf das war und was er misst, woher die Fragen kamen, wie sie gestellt wurden, mit welchen Einstellungen die vier Chatbots liefen (auch wo das gemeldete Modell vom Pre-flight abweicht oder wechselt) und wer wie bewertet hat. Keine Ergebnisse. Zwei bis drei Absätze, höchstens 150 Wörter.
+
+zusammenfassung: Das Ergebnis mit Rangfolge, Abständen und ihrer Belastbarkeit (Konfidenzintervalle, überlappende Plätze), Auffälligkeiten bei Vollständigkeit, Präzision, Verweigerungen, Fehlern, Antwortzeit und Antwortlänge, am Ende ein Urteil. Drei bis fünf Absätze, höchstens 250 Wörter.
+
+Absätze trennst du mit einer Leerzeile.
+
+${JSON.stringify(facts, null, 2)}` }],
   };
   const res = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
@@ -746,9 +803,16 @@ async function generateSummary(data) {
   if (!res.ok) throw new Error(`claude ${res.status}: ${(await res.text().catch(() => "")).slice(0, 200)}`);
   const d = await res.json();
   if (d.stop_reason === "refusal") throw new Error(`claude refused (${d.stop_details?.category || "no category"})`);
-  const text = (d.content || []).filter(b => b.type === "text").map(b => b.text).join("").trim();
-  if (!text) throw new Error(`claude returned no text (stop_reason ${d.stop_reason})`);
-  return { text, model: d.model || SUMMARY_MODEL, at: new Date().toISOString() };
+  if (d.stop_reason === "max_tokens") throw new Error("claude hit max_tokens");
+  const out = extractJsonLoose((d.content || []).filter(b => b.type === "text").map(b => b.text).join(""));
+  if (!out?.einleitung || !out?.zusammenfassung) throw new Error(`claude returned no usable texts (stop_reason ${d.stop_reason})`);
+  return { intro: out.einleitung.trim(), summary: out.zusammenfassung.trim(), model: d.model || SUMMARY_MODEL, at: new Date().toISOString(), facts };
+}
+function extractJsonLoose(t) {
+  try { return JSON.parse(t); } catch {}
+  const a = t.indexOf("{"), b = t.lastIndexOf("}");
+  if (a >= 0 && b > a) try { return JSON.parse(t.slice(a, b + 1)); } catch {}
+  return null;
 }
 const SUMMARY_MODEL = "claude-opus-5-5";
 
@@ -792,7 +856,10 @@ function buildInfographicData() {
     setup: buildSetup(valid, manifest),
     runDate: new Date().toISOString().slice(0, 10),
     questionCount: valid.length,
-    source: (() => { const m = buildRunManifest(); return m.questionSetName || [...($("source")?.options || [])].find(o => o.value === m.source)?.textContent || m.source || "question file"; })(),
+    // A question file leaves no article on the questions; only then is the news feed the source.
+    source: (() => { const m = buildRunManifest(); return m.questionSetName || (valid.some(r => r.article?.url)
+      ? [...($("source")?.options || [])].find(o => o.value === m.source)?.textContent || m.source || "news feed"
+      : "question file (name not recorded)"); })(),
     manifest: buildRunManifest(),
     ranking,
     perBot: cellsByBot,
@@ -1289,9 +1356,15 @@ footer a { color: var(--accent); text-decoration: none; }
     <span class="section-icon">◇</span>
     <span class="section-num">00 — TESTAUFBAU</span>
     <span class="section-title">${escapeHtml(data.setup.runLabel)}</span>
-    <span class="section-aside">aus Pre-flight und Modellmeldung pro Antwort</span>
+    <span class="section-aside">${data.texts?.intro ? `Text von ${escapeHtml(data.texts.model)} · Tabelle aus Pre-flight und Modellmeldung` : "aus Pre-flight und Modellmeldung pro Antwort"}</span>
   </div>
-  ${buildSetupHtml(data.setup, data.questionCount)}
+  ${(() => {
+    const det = buildSetupHtml(data.setup, data.questionCount);
+    const intro = data.texts?.intro
+      ? data.texts.intro.split(/\n\s*\n/).map(p => `<p>${escapeHtml(p.trim())}</p>`).join("")
+      : det.prose;
+    return intro + det.table;
+  })()}
 </section>
 
 <section class="section prose">
@@ -1299,11 +1372,11 @@ footer a { color: var(--accent); text-decoration: none; }
     <span class="section-icon">◆</span>
     <span class="section-num">00 — ZUSAMMENFASSUNG</span>
     <span class="section-title">Ergebnis</span>
-    <span class="section-aside">${data.summary?.text ? `geschrieben von ${escapeHtml(data.summary.model)}` : "nicht erzeugt"}</span>
+    <span class="section-aside">${data.texts?.summary ? `geschrieben von ${escapeHtml(data.texts.model)}` : "nicht erzeugt"}</span>
   </div>
-  ${data.summary?.text
-    ? data.summary.text.split(/\n\s*\n/).map(p => `<p>${escapeHtml(p.trim())}</p>`).join("") + `<div class="prose-stamp">Erzeugt am ${escapeHtml(new Date(data.summary.at).toLocaleString("de-DE"))} von ${escapeHtml(data.summary.model)} aus den Zahlen dieses Laufs.</div>`
-    : `<p class="prose-missing">${escapeHtml(data.summary?.error || "Keine Zusammenfassung.")}</p>`}
+  ${data.texts?.summary
+    ? data.texts.summary.split(/\n\s*\n/).map(p => `<p>${escapeHtml(p.trim())}</p>`).join("") + `<div class="prose-stamp">Einleitung und Zusammenfassung erzeugt am ${escapeHtml(new Date(data.texts.at).toLocaleString("de-DE"))} von ${escapeHtml(data.texts.model)} aus den hier berechneten Zahlen dieses Laufs.</div>`
+    : `<p class="prose-missing">${escapeHtml(data.texts?.error || "Keine Zusammenfassung.")}</p>`}
 </section>
 
 <section class="section">
@@ -1369,9 +1442,9 @@ $("btn-infographic").addEventListener("click", async () => {
   if (!data) { log("err", "no results to render"); return; }
   const btn = $("btn-infographic"); btn.disabled = true;
   try {
-    log("info", `infographic: writing the summary with ${SUMMARY_MODEL}…`);
-    try { data.summary = await generateSummary(data); log("ok", `infographic: summary written by ${data.summary.model}`); }
-    catch (e) { data.summary = { error: `Zusammenfassung nicht erzeugt: ${e.message}` }; log("err", `infographic: summary failed · ${e.message} · exporting without it`); }
+    log("info", `infographic: writing introduction and summary with ${SUMMARY_MODEL}…`);
+    try { data.texts = await generateTexts(data); log("ok", `infographic: introduction and summary written by ${data.texts.model}`); }
+    catch (e) { data.texts = { error: `Einleitung und Zusammenfassung nicht erzeugt: ${e.message}. Die Einleitung oben ist aus den Daten zusammengesetzt.` }; log("err", `infographic: texts failed · ${e.message} · exporting with the plain introduction`); }
     dlFile(await exportName("infographic", "html", data.manifest?.productConfig), buildInfographicHtml(data), "text/html;charset=utf-8");
     log("ok", "infographic exported");
   } finally { btn.disabled = false; }

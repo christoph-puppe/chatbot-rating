@@ -208,7 +208,7 @@ $("btn-summary").addEventListener("click", async () => {
         "anthropic-beta": "server-side-fallback-2026-07-01", "anthropic-dangerous-direct-browser-access": "true" },
       body: JSON.stringify({ model: SUMMARY_MODEL, max_tokens: 16000, output_config: { effort: "medium" }, fallbacks: "default",
         system: await stylePrompt(),
-        messages: [{ role: "user", content: `Schreibe die Zusammenfassung dieses Vergleichs mehrerer Benchmark-Läufe. Score ist der saubere Score ohne Judge aus derselben Modellfamilie auf den Fragen, die in allen Läufen beantwortet wurden. deltaZumBezug ist die gepaarte Differenz zum Bezugslauf mit 95-%-Bootstrap-Intervall. Antworte nur mit dem Text.\n\n${JSON.stringify(facts(), null, 2)}` }] }),
+        messages: [{ role: "user", content: `Schreibe die Zusammenfassung dieses Vergleichs mehrerer Benchmark-Läufe. Score ist der saubere Score ohne Judge aus derselben Modellfamilie auf den Fragen, die in allen Läufen beantwortet wurden. deltaZumBezug ist die gepaarte Differenz zum Bezugslauf mit 95-%-Bootstrap-Intervall. Drei bis fünf Absätze, höchstens 300 Wörter, Absätze durch Leerzeilen getrennt. Antworte nur mit dem Text.\n\n${JSON.stringify(facts(), null, 2)}` }] }),
       signal: AbortSignal.timeout(300_000),
     });
     if (!res.ok) throw new Error(`claude ${res.status}: ${(await res.text().catch(() => "")).slice(0, 200)}`);
