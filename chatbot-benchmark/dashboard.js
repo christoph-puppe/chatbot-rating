@@ -1826,24 +1826,25 @@ function buildRunManifest() {
     },
   };
 }
-// Export names say what was measured: run, date, and per bot plan-model-level from the pre-flight.
-//   chatbot-bench-default-2026-12-19_chatgpt-free-auto_claude-free-sonnet_..._status.json
-// The run id stays inside the file. A second export of the same kind on the same day gets the time.
+// v1.5.7 short export names (Christoph: the old ones with plan-model-level per bot were far too
+// long): chatbot-bench-<run>-<date of the run's first question>-<kind>.<ext>, e.g.
+//   chatbot-bench-max-2026-12-19-status.json · chatbot-bench-max-2026-12-19-status-rejudged.json
+// Bots, plans, models, judges and the run id stay inside the file. A second export of the same
+// name on the same day gets the time (HHMM).
+const RUN_SLUG = { default: "default", max: "max", sysprompt: "kontrollsatz" };
 const slug = s => String(s || "").toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "")
   .replace(/[^a-z0-9.]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 24);
-function exportBase(pc) {
+function exportBase(pc, started) {
   pc = pc && Object.keys(pc).length ? pc : state.productConfig || {};
-  const run = slug(pc.claude?.run || Object.values(pc)[0]?.run) || "run";
-  const bots = CHATBOTS.filter(cb => pc[cb]?.enabled !== false).map(cb => {
-    const c = pc[cb] || {};
-    return [cb, slug(c.plan), slug(c.modelLabel), slug(c.level)].filter(Boolean).join("-");
-  });
-  return `chatbot-bench-${run}-${new Date().toISOString().slice(0, 10)}_${bots.join("_")}`;
+  const r = pc.claude?.run || Object.values(pc)[0]?.run;
+  const run = RUN_SLUG[r] || slug(r) || "lauf";
+  const day = (started || state.runMeta?.started || new Date().toISOString()).slice(0, 10);
+  return `chatbot-bench-${run}-${day}`;
 }
-async function exportName(kind, ext, pc) {
-  let name = `${exportBase(pc)}_${kind}`;
+async function exportName(kind, ext, pc, started) {
+  let name = `${exportBase(pc, started)}-${kind}`;
   const { exportNames = {} } = await chrome.storage.local.get("exportNames");
-  if (exportNames[name + "." + ext]) name += "-" + new Date().toTimeString().slice(0, 8).replace(/:/g, "");
+  if (exportNames[name + "." + ext]) name += "-" + new Date().toTimeString().slice(0, 5).replace(/:/g, "");
   exportNames[name + "." + ext] = Date.now();
   // keep the list short: names older than 3 days are irrelevant for the same-day check
   for (const [k, t] of Object.entries(exportNames)) if (Date.now() - t > 3 * 864e5) delete exportNames[k];
@@ -2060,7 +2061,7 @@ function handleBgMessage(msg) {
         state.results.forEach((r, i) => { if (r) renderResultRow(i, r); });
       }
       if (msg.payload.rejudged) { state.running = false; $("btn-start").disabled = false; $("btn-rejudge").disabled = false; }
-      if (msg.payload.rejudged && state.rejudgeStatus) patchStatusWithRejudge(state.rejudgeStatus);
+      if (msg.payload.rejudged && state.rejudgeStatus) patchStatusWithRejudge(state.rejudgeStatus).catch(e => log("err", `saving the re-judged status failed: ${e.message}`));
       if (msg.payload.runMeta) state.runMeta = msg.payload.runMeta;
       log("ok", "all done");
       setStatus("done", "done");
@@ -2150,7 +2151,7 @@ $("btn-export-status").addEventListener("click", async () => {
   const snap = await chrome.runtime.sendMessage({ type: "EXPORT_STATE" });
   if (!snap || snap.error) { log("err", "status export failed: " + (snap?.error || "no response")); return; }
   const p = snap.progress;
-  dlFile(await exportName("status", "json", snap.run?.config?.productConfig), JSON.stringify(snap, null, 2), "application/json");
+  dlFile(await exportName("status", "json", snap.run?.config?.productConfig, snap.run?.started), JSON.stringify(snap, null, 2), "application/json");
   log("ok", `exported status · ${p.phase}/${p.state} · ${p.questions} questions · ${p.asked}/${p.cells} asked · ${p.judged} judged (no API keys)`);
 });
 // Continue a run in two steps: ① load shows what the status holds, ② continue starts it.
@@ -2196,7 +2197,7 @@ function resumeSummary() {
 // work without continuing the run. Same assembly as the service worker's assembleResults.
 // Write re-judged scores back into the loaded status file: the judge map of the snapshot is
 // updated (so ② continue keeps them) and the file is downloaded again as "-rejudged".
-function patchStatusWithRejudge(snap) {
+async function patchStatusWithRejudge(snap) {
   const judgeMap = snap.judgeMap || (snap.judgeMap = {});
   let n = 0;
   state.results.forEach((r, qi) => {
@@ -2210,7 +2211,7 @@ function patchStatusWithRejudge(snap) {
   });
   snap.rejudgedAt = new Date().toISOString();
   snap.rejudgedWith = { extVersion: EXT_VERSION };
-  const name = (state.pendingStatusName || "chatbot-bench-status.json").replace(/(-rejudged)?\.json$/i, "") + "-rejudged.json";
+  const name = await exportName("status-rejudged", "json", snap.run?.config?.productConfig, snap.run?.started);
   dlFile(name, JSON.stringify(snap, null, 2), "application/json");
   state.rejudgeStatus = null;
   log("ok", `status file updated with ${n} new judgements · downloaded as ${name} · ② continue uses the new scores too`);

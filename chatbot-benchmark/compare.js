@@ -243,7 +243,7 @@ $("btn-export").addEventListener("click", () => {
   const keys = runs.map(r => r.key || "run").join("-vs-");
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([html], { type: "text/html;charset=utf-8" }));
-  a.download = `chatbot-bench-compare-${keys}-${new Date().toISOString().slice(0, 10)}.html`;
+  a.download = `chatbot-bench-vergleich-${keys}-${new Date().toISOString().slice(0, 10)}.html`;
   a.click(); URL.revokeObjectURL(a.href);
 });
 
