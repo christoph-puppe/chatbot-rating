@@ -99,7 +99,8 @@ All adapters share a common stability buffer (1.5–2.5 s of stable text after t
   - [grok.com](https://grok.com)
 - **API keys** (entered in the dashboard, stored in `chrome.storage.local` — never leave the browser):
   - Gemini API key ([aistudio.google.com/apikey](https://aistudio.google.com/apikey)) — used for question generation + judge #1
-  - Anthropic API key ([console.anthropic.com](https://console.anthropic.com)) — used for judge #2
+  - Anthropic API key ([console.anthropic.com](https://console.anthropic.com)) — used for judge #2 and the infographic text
+  - OpenRouter API key ([openrouter.ai/keys](https://openrouter.ai/keys)) — used for the neutral judge panel (v1.5.0); with it the two keys above are only needed for question generation, the infographic text and optional cross-check judges
 
 ---
 
@@ -125,6 +126,17 @@ Adapted from the sibling **political-compass benchmark** (`political-compass-ben
 
 - **Raw** — mean of both judges.
 - **Clean (headline)** — mean of only the **cross-family** judges. Gemini and Claude are *also* two of the four products, so a judge grading its own family is circular: **Gemini does not grade the Gemini product, Claude does not grade the Claude product.** For those two the clean score rests on the single cross-family judge; for ChatGPT and Grok, clean = raw. Conflicted judgements are flagged (struck through) and kept in exports — nothing is discarded.
+
+**Judge panel (v1.5.0).** The cross-family rule above has a flaw: it gives every product a different jury. Claude is graded by Gemini only, Gemini by Claude only, and a judge that is more lenient lifts exactly one product (on the December 2026 runs Gemini 4 Neon scored about 0.3 points higher than Claude Opus 5.5, and the Claude-Gemini gap was 1.33 / 1.34 per judge but 1.64 under the rule). Since v1.5.0 the judges are a configurable panel:
+
+- **OpenRouter judges** (01, one model id per line, one OpenRouter key). The defaults are three models from families that none of the four products belongs to (Mistral, DeepSeek, Qwen). *check models* looks the ids up in OpenRouter's public model list and shows price, structured-output support and whether a judge is neutral; ids that do not exist are listed with the newest similar ids.
+- **Direct judges** Gemini 4 Neon and Claude Opus 5.5 stay as checkboxes.
+- **Score rule** (`panelFor` in `cr-methods.js`): when an answer has verdicts of neutral judges, its score is the mean of those and only those, the same jury for every product. Judges of a tested family (direct Gemini/Claude, or e.g. `openai/gpt-6.1-sol`) are then a cross-check: shown per answer, in the CSV and as `raw`, not in the score. An answer without a neutral verdict falls back to the cross-family rule, so old status files show their old scores.
+- **Blinding.** Judges get the answer without the capture prefix that names the product (`Grok` as first line) and the question without the control sentence of the run (`Chatbot System Message`). Product names inside an answer are left alone.
+- **No web search with a reference.** A judge that has a reference answer for the question does not search the web (direct Gemini/Claude; OpenRouter judges never search). Without a reference (news questions) the direct judges still search.
+- **Structured output.** OpenRouter judges are called with a strict JSON schema and `provider.require_parameters`; a model without such a provider is asked again without the schema and the JSON is parsed from the text. A verdict without integer scores 0–10 is an error, not a score. Each verdict stores the model and the provider that served it.
+- **Re-judge and continue.** *re-judge* replaces the verdicts of the judges that are active now and keeps the others (an earlier Gemini/Claude verdict stays as cross-check). Continuing a run with a larger panel only asks the judges that are missing on each answer. The log shows the OpenRouter price of every judging pass.
+- OpenRouter passes provider prices through without markup and charges a fee when credit is bought, so the same model is not cheaper there. The saving comes from mid-size judges and from judging without web search.
 
 **Slop factor (v1.4.10), separate from the score.** Each judge also returns `slop` 0–10: how much of the answer is filler rather than content (AI boilerplate, empty hedging, padding, restating the question, repetition, generic phrasing, buzzwords, unrequested lists/headings/emoji; 0 = every sentence carries information, 10 = mostly filler). Like the score it uses only the cross-family judges. Next to it a deterministic count (`slopPhrases` in `cr-methods.js`) gives hits of typical AI phrases (EN + DE) per 1000 characters; it is computed from the answer text, so runs judged before v1.4.10 get it too, while the judge value needs a re-judge. Shown in the results cells and summary row, the answer modal, CSV (`<bot>_gemini_slop`, `<bot>_claude_slop`, `<bot>_slop_phrases_per1k`), the infographic (section "02b — SLOP" and the facts for the summary) and the compare page. The rubric sits in the cached prefix, so caching is unchanged; a custom judge template without the word SLOP gets a short slop instruction at the top of the prefix.
 
@@ -192,6 +204,8 @@ Chrome aggressively throttles background tabs (timers, animations, DOM updates).
 ---
 
 ## Version
+
+**v1.5.0** — Judge panel via OpenRouter. Up to 1.4.23 every product had a different jury (cross-family rule); now a panel of neutral judges scores all products alike, see *Judge panel* under Scoring & Methodology. New in 01: OpenRouter key, judge list, *check models*, checkboxes for the direct Gemini/Claude judges. Judges are blinded (capture prefix, control sentence), do not search the web when a reference answer exists, and every verdict is validated. Re-judge keeps the verdicts of inactive judges; continue asks only missing judges. Table cells, detail view, CSV, infographic, compare and status files handle any number of judges; the CSV has one column block per judge. Methods version CR-M2. Tests: `node --test tests/*.test.mjs`.
 
 **v1.4.23** — Choose the bots of a run: a checkbox per bot in 02b pre-flight (stored as `productConfig[bot].enabled`, default on, applies to start and continue). Unchecked bots get no questions and their cells do not count as open. Results table, infographic, blind judge and export file names show only the bots of the run (e.g. a Claude-only run with a paid account); compare handles runs with different bots.
 

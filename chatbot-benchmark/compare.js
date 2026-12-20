@@ -1,6 +1,6 @@
 // compare.js: compares several benchmark runs (status files or run bundles) per chatbot.
 // Standalone page; works as an extension page (compare.html) and opened from disk.
-// Scores are the judges' clean cross-family scores; manual ratings from the dashboard are not used.
+// Scores come from the score panel of each answer (neutral judges, else cross-family judges); manual ratings from the dashboard are not used.
 "use strict";
 
 const M = globalThis.CR_METHODS;
@@ -48,7 +48,8 @@ function normalize(file, j) {
     const q = strip(question);
     if (!answers.has(q)) answers.set(q, {});
     (answers.get(q)[bot] ||= []).push(a);
-    for (const jn of ["gemini", "claude"]) { const m = a.scores?.[jn]?._model; if (m) judges.add(m.served || m.requested); }
+    // the judges that make the score (v1.5.0: neutral panel when the answer has one)
+    for (const jn of M.panelFor(bot, M.judgeIds(a.scores))) { const m = a.scores?.[jn]?._model; judges.add(m ? (m.served || m.requested) : jn); }
   }
   const any = pc.claude || Object.values(pc)[0] || {};
   return { file, key: any.run || "", label: RUN_LABEL[any.run] || file.replace(/\.json$/, ""), pc, questionSet, judges, answers };
@@ -57,10 +58,10 @@ function normalize(file, j) {
 // One (question, bot) cell: mean clean score over answered reps, plus time and length.
 function cell(run, q, bot) {
   const as = run.answers.get(q)?.[bot] || [];
-  const clean = M.cleanJudgesFor(bot);
-  const scored = as.filter(a => statusOf(a) === "answered").map(a => ({ a, v: mean(clean.map(j => avgScore(a.scores?.[j])).filter(x => x !== null)) })).filter(x => x.v !== null);
+  const clean = a => M.panelFor(bot, M.judgeIds(a.scores));
+  const scored = as.filter(a => statusOf(a) === "answered").map(a => ({ a, v: mean(clean(a).map(j => avgScore(a.scores?.[j])).filter(x => x !== null)) })).filter(x => x.v !== null);
   if (!scored.length) return null;
-  const parts = k => mean(scored.flatMap(x => clean.map(j => x.a.scores?.[j]?.[k]).filter(v => typeof v === "number")));
+  const parts = k => mean(scored.flatMap(x => clean(x.a).map(j => x.a.scores?.[j]?.[k]).filter(v => typeof v === "number")));
   return { score: mean(scored.map(x => x.v)), comp: parts("completeness"), prec: parts("precision"), slop: parts("slop"),
     slopPh: mean(scored.map(x => M.slopPhrases(x.a.answer || "").per1k).filter(v => v != null)), ms: mean(scored.map(x => x.a.durationMs).filter(Number.isFinite)), len: mean(scored.map(x => (x.a.answer || "").length)), answer: scored[0].a.answer || "" };
 }
@@ -200,7 +201,7 @@ function facts() {
       laeufe: A.per[b].byRun.map(x => ({ lauf: x.run.label, score: x.mean, ci95: x.ci, deltaZumBezug: x.delta?.estimate ?? null, deltaCi95: x.delta?.ci95 ?? null,
         medianSekunden: x.ms != null ? +(x.ms / 1000).toFixed(1) : null, medianZeichen: x.len != null ? Math.round(x.len) : null,
         slopJudges: x.slop != null ? +x.slop.toFixed(2) : null, slopPhrasenPro1000Zeichen: x.slopPh != null ? +x.slopPh.toFixed(2) : null })) }])),
-    slopErklaerung: "Slop ist getrennt vom Score: slopJudges = Füllanteil 0 bis 10 laut den sauberen Judges, slopPhrasenPro1000Zeichen = Treffer typischer KI-Floskeln. Niedriger ist besser. null = in diesem Lauf nicht erhoben (vor v1.4.10 bewertet).",
+    slopErklaerung: "Slop ist getrennt vom Score: slopJudges = Füllanteil 0 bis 10 laut den Judges im Panel, slopPhrasenPro1000Zeichen = Treffer typischer KI-Floskeln. Niedriger ist besser. null = in diesem Lauf nicht erhoben (vor v1.4.10 bewertet).",
   };
 }
 async function stylePrompt() {
@@ -220,7 +221,7 @@ $("btn-summary").addEventListener("click", async () => {
         "anthropic-beta": "server-side-fallback-2026-07-01", "anthropic-dangerous-direct-browser-access": "true" },
       body: JSON.stringify({ model: SUMMARY_MODEL, max_tokens: 16000, output_config: { effort: "medium" }, fallbacks: "default",
         system: await stylePrompt(),
-        messages: [{ role: "user", content: `Schreibe die Zusammenfassung dieses Vergleichs mehrerer Benchmark-Läufe. Score ist der saubere Score ohne Judge aus derselben Modellfamilie auf den Fragen, die in allen Läufen beantwortet wurden. deltaZumBezug ist die gepaarte Differenz zum Bezugslauf mit 95-%-Bootstrap-Intervall. Drei bis fünf Absätze, höchstens 300 Wörter, Absätze durch Leerzeilen getrennt. Antworte nur mit dem Text.\n\n${JSON.stringify(facts(), null, 2)}` }] }),
+        messages: [{ role: "user", content: `Schreibe die Zusammenfassung dieses Vergleichs mehrerer Benchmark-Läufe. Score ist der Score der Judges im Panel (neutrale Judges, sonst Judges fremder Modellfamilien) auf den Fragen, die in allen Läufen beantwortet wurden. deltaZumBezug ist die gepaarte Differenz zum Bezugslauf mit 95-%-Bootstrap-Intervall. Drei bis fünf Absätze, höchstens 300 Wörter, Absätze durch Leerzeilen getrennt. Antworte nur mit dem Text.\n\n${JSON.stringify(facts(), null, 2)}` }] }),
       signal: AbortSignal.timeout(300_000),
     });
     if (!res.ok) throw new Error(`claude ${res.status}: ${(await res.text().catch(() => "")).slice(0, 200)}`);

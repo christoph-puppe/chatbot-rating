@@ -772,7 +772,9 @@ async function runJudging(run, questions, emitted) {
   const { runId, config } = run;
   const reps = repsOf(config);
   const askMap = (await lget(kAsk(runId))) || {};
-  send("LOG", { level: "info", msg: "all answers in, judging…" });
+  const judges = judgesOf(config);
+  if (!judges.length) { send("LOG", { level: "err", msg: "no judge has an API key · answers stay unjudged; enter a key, check a judge and re-judge" }); return; }
+  send("LOG", { level: "info", msg: `all answers in, judging with ${judges.map(j => j.id).join(", ")}…` });
   const tasks = [];
   for (let qi = 0; qi < questions.length; qi++)
     for (const cb of CHATBOTS)
@@ -783,22 +785,22 @@ async function runJudging(run, questions, emitted) {
   for (const t of tasks) t.warm = (t.ar.status || (t.ar.error ? "error" : (!t.ar.answer ? "empty" : "answered"))) === "answered";
   await runJudgeGroups(tasks, async ({ qi, key, ar, question, reference }) => {
     if (currentRunId !== runId || superseded()) return;   // superseded by a newer run
-    if (((await lget(kJudge(runId))) || {})[key]) { await maybeEmit(runId, qi, questions, emitted, reps); return; }
+    // A record is complete when every judge of the panel has a verdict in it. A run that is
+    // continued with a larger panel only asks the judges that are missing (v1.5.0).
+    const rec = ((await lget(kJudge(runId))) || {})[key];
+    const todo = rec?.skipped ? [] : judges.filter(j => !rec || rec[j.id] == null);
+    if (rec && !todo.length) { await maybeEmit(runId, qi, questions, emitted, reps); return; }
     const status = ar.status || (ar.error ? "error" : (!ar.answer ? "empty" : "answered"));
     let scored;
     if (status !== "answered") {
-      // refused / empty / error — never spend a paid Gemini/Claude judge call on a non-answer
-      scored = { gemini: null, claude: null, skipped: true, errored: status === "error" };
+      // refused / empty / error — never spend a paid judge call on a non-answer
+      scored = { ...Object.fromEntries(judges.map(j => [j.id, null])), skipped: true, errored: status === "error" };
       send("LOG", { level: "debug", msg: `  Q${qi + 1}/${ar.chatbot}: judging skipped (${status})` });
     } else {
-      const [g, c] = await Promise.all([
-        withRetry(() => judgeWithGemini(question, ar.answer, config.geminiKey, config.judgePrompt, reference), 3).catch(e => ({ error: e.message })),
-        withRetry(() => judgeWithClaude(question, ar.answer, config.claudeKey, config.judgePrompt, reference), 3).catch(e => ({ error: e.message })),
-      ]);
-      scored = { gemini: g, claude: c };
-      send("LOG", { level: "debug", msg: `  Q${qi + 1}/${ar.chatbot}: gemini=${fmtScore(g)} claude=${fmtScore(c)}` });
+      scored = await judgeAll(todo, config, question, ar, reference);
+      send("LOG", { level: "debug", msg: `  Q${qi + 1}/${ar.chatbot}: ${fmtVerdicts(scored)}` });
     }
-    await serialUpdate(kJudge(runId), m => { m[key] = scored; });
+    await serialUpdate(kJudge(runId), m => { m[key] = { ...(m[key] || {}), ...scored }; });
     await maybeEmit(runId, qi, questions, emitted, reps);
   });
   usageReport("judging");
@@ -817,7 +819,7 @@ async function maybeEmit(runId, qi, questions, emitted, reps) {
       const ar = askMap[key]; if (!ar) continue;
       const sc = judgeMap[key];
       if (!sc) return;                                 // some (bot, rep) not judged yet
-      answers.push({ ...ar, scores: { gemini: sc.gemini, claude: sc.claude }, errored: sc.errored });
+      answers.push({ ...ar, scores: M.verdictsOf(sc), errored: sc.errored });
     }
   if (!answers.length) return;
   emitted.add(qi);
@@ -832,8 +834,8 @@ function assembleResults(questions, askMap, judgeMap, reps) {
       for (let rep = 0; rep < reps; rep++) {
         const key = taskKey(qi, cb.id, rep);
         const ar = askMap[key]; if (!ar) continue;
-        const sc = judgeMap[key] || { gemini: null, claude: null };
-        answers.push({ ...ar, scores: { gemini: sc.gemini, claude: sc.claude }, errored: sc.errored });
+        const sc = judgeMap[key] || {};
+        answers.push({ ...ar, scores: M.verdictsOf(sc), errored: sc.errored });
       }
     return { question: q.question, reference: q.reference, name: q.name, article: q.article, answers };
   });
@@ -847,7 +849,9 @@ function runMetaOf(run) {
     questionSetSha256: run.questionSetSha256 || null,
     reps: repsOf(run.config), source: run.config?.source || null,
     msgsPerHour: run.config?.msgsPerHour || 0,
-    judgeConflictPolicy: "cross-family-clean+raw",
+    judgeConflictPolicy: JUDGE_POLICY,
+    judges: judgesOf(run.config || {}).map(j => j.id),
+    systemMessage: run.config?.systemMessage || null,
     productConfig: run.config?.productConfig || null,
     questionSetName: run.config?.questionSetName || null,
     started: run.started || null, finished: run.finished || new Date().toISOString(),
@@ -880,7 +884,7 @@ async function finishRun(run, questions) {
 // answer and judgement already in it is skipped (the engine is idempotent), only the missing
 // cells are generated / asked / judged. That also makes a finished run re-runnable.
 const STATE_KIND = "chatbot-bench-status";
-const stripKeys = cfg => { const { geminiKey, claudeKey, ...rest } = cfg || {}; return rest; };
+const stripKeys = cfg => { const { geminiKey, claudeKey, openrouterKey, ...rest } = cfg || {}; return rest; };
 const statusOf = a => a.status || (a.error ? "error" : (!a.answer ? "empty" : "answered"));
 
 async function exportState() {
@@ -937,7 +941,7 @@ async function restoreLimits(snap) {
 
 async function restoreState(snap, keys, retryTransient, sessionQuestions, questionSet, productConfig) {
   if (!snap || snap.kind !== STATE_KIND || !snap.run?.runId) throw new Error("not a status file (kind ≠ chatbot-bench-status)");
-  if (!keys.geminiKey || !keys.claudeKey) throw new Error("enter both API keys before restoring a status");
+  if (!judgesOf({ ...snap.run.config, ...keys }).length) throw new Error("no judge has an API key · enter a key in 01 and check a judge before restoring a status");
   const prev = await lget(K_RUN);
   if (prev?.runId) {
     await closeOrphanTabs(prev.runId);
@@ -1209,14 +1213,14 @@ async function fetchNews(source, count) {
 // (rubric, question) goes first and the per-call text (the answer) last. Gemini 4 only
 // caches prefixes >= 4,096 tokens, so the default prompts do not hit today; a longer
 // custom rubric does, and the per-call log line shows it.
-async function geminiCall(apiKey, prompt, schema, label = "gemini", model = GEMINI_MODEL, level = GEMINI_THINKING) {
+async function geminiCall(apiKey, prompt, schema, label = "gemini", model = GEMINI_MODEL, level = GEMINI_THINKING, search = true) {
   const { prefix, suffix } = typeof prompt === "string" ? { prefix: prompt, suffix: "" } : prompt;
   const parts = [{ text: prefix }];
   if (suffix) parts.push({ text: suffix });
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
   const body = {
     contents: [{ role: "user", parts }],
-    tools: [{ googleSearch: {} }],
+    ...(search ? { tools: [{ googleSearch: {} }] } : {}),
     generationConfig: {
       responseMimeType: "application/json",
       responseJsonSchema: schema,
@@ -1262,16 +1266,19 @@ async function geminiCall(apiKey, prompt, schema, label = "gemini", model = GEMI
 // these totals and usageReport() logs the hit rate per model at the end of a judging pass.
 // In-memory only; an MV3 worker restart mid-run starts the totals again (best effort).
 const USAGE = new Map();
-function trackUsage(model, { input = 0, cached = 0, written = 0, output = 0 }) {
-  const t = USAGE.get(model) || { calls: 0, input: 0, cached: 0, written: 0, output: 0 };
+function trackUsage(model, { input = 0, cached = 0, written = 0, output = 0, cost = null }) {
+  const t = USAGE.get(model) || { calls: 0, input: 0, cached: 0, written: 0, output: 0, cost: null };
   t.calls++; t.input += input || 0; t.cached += cached || 0; t.written += written || 0; t.output += output || 0;
+  if (typeof cost === "number") t.cost = (t.cost || 0) + cost;   // OpenRouter reports the price of each call
   USAGE.set(model, t);
 }
 function usageReport(label) {
   for (const [model, t] of USAGE) {
     const rate = t.input ? (100 * t.cached / t.input).toFixed(1) : "0.0";
-    send("LOG", { level: "info", msg: `usage ${label} · ${model}: ${t.calls} calls · in ${t.input} · cached ${t.cached} (${rate} %) · cache writes ${t.written} · out ${t.output}` });
+    send("LOG", { level: "info", msg: `usage ${label} · ${model}: ${t.calls} calls · in ${t.input} · cached ${t.cached} (${rate} %) · cache writes ${t.written} · out ${t.output}${t.cost != null ? ` · $${t.cost.toFixed(2)}` : ""}` });
   }
+  const total = [...USAGE.values()].reduce((a, t) => a + (t.cost || 0), 0);
+  if (total) send("LOG", { level: "info", msg: `usage ${label} · OpenRouter total $${total.toFixed(2)}` });
   USAGE.clear();
 }
 
@@ -1341,17 +1348,119 @@ Output JSON with one key: question (string).`;
 
 async function judgeWithGemini(question, answer, geminiKey, customPrompt, reference) {
   const prompt = buildJudgePrompt(question, answer, customPrompt, reference);
-  const schema = {
-    type: "object",
-    properties: {
-      completeness: { type: "integer", minimum: 0, maximum: 10 },
-      precision:    { type: "integer", minimum: 0, maximum: 10 },
-      slop:         { type: "integer", minimum: 0, maximum: 10 },
-      reasoning:    { type: "string" },
-    },
-    required: ["completeness", "precision", "slop", "reasoning"],
+  // v1.5.0: a judge with a reference answer does not search the web (cost, reproducibility)
+  return await geminiCall(geminiKey, prompt, VERDICT_SCHEMA, "judge/gemini", GEMINI_MODEL, GEMINI_THINKING, !(reference || "").trim());
+}
+
+// ---------- judge panel ----------
+
+const JUDGE_POLICY = "neutral-panel>cross-family";   // see cr-methods.js, judge panel
+const VERDICT_SCHEMA = {
+  type: "object",
+  properties: {
+    completeness: { type: "integer", minimum: 0, maximum: 10 },
+    precision:    { type: "integer", minimum: 0, maximum: 10 },
+    slop:         { type: "integer", minimum: 0, maximum: 10 },
+    reasoning:    { type: "string" },
+  },
+  required: ["completeness", "precision", "slop", "reasoning"],
+};
+
+// The judges of a run. config.judges = { gemini: bool, claude: bool, openrouter: [model ids] };
+// a config without it (a run started before v1.5.0) has the two direct judges.
+function judgesOf(config) {
+  const j = config.judges || { gemini: true, claude: true, openrouter: [] };
+  const out = [];
+  if (j.gemini && config.geminiKey) out.push({ id: "gemini", run: (q, a, ref) => judgeWithGemini(q, a, config.geminiKey, config.judgePrompt, ref) });
+  if (j.claude && config.claudeKey) out.push({ id: "claude", run: (q, a, ref) => judgeWithClaude(q, a, config.claudeKey, config.judgePrompt, ref) });
+  if (config.openrouterKey)
+    for (const model of [...new Set((j.openrouter || []).map(m => String(m).trim()).filter(Boolean))])
+      out.push({ id: model, run: (q, a, ref) => judgeWithOpenRouter(model, q, a, config.openrouterKey, config.judgePrompt, ref) });
+  return out;
+}
+
+// One answer, all given judges in parallel. Judges get the blinded question and answer
+// (cr-methods.js, blinding). Returns { judgeId: verdict | {error} }.
+async function judgeAll(judges, config, question, ar, reference) {
+  const q = M.blindQuestion(question, config.systemMessage);
+  const a = M.blindAnswer(ar.answer, ar.chatbot);
+  const verdicts = await Promise.all(judges.map(j =>
+    withRetry(() => j.run(q, a, reference).then(checkVerdict), 3).catch(e => ({ error: e.message }))));
+  return Object.fromEntries(judges.map((j, i) => [j.id, verdicts[i]]));
+}
+// A verdict without both scores as integers 0-10 is an error, not a score.
+function checkVerdict(v) {
+  const ok = x => Number.isInteger(x) && x >= 0 && x <= 10;
+  if (!v || typeof v !== "object" || !ok(v.completeness) || !ok(v.precision)) throw new Error(`verdict without valid scores: ${JSON.stringify(v).slice(0, 120)}`);
+  if (!ok(v.slop)) delete v.slop;
+  return v;
+}
+const fmtVerdicts = scored => Object.entries(scored).filter(([, v]) => v === null || typeof v === "object").map(([id, v]) => `${id.split("/").pop()}=${fmtScore(v)}`).join(" ");
+
+// ---------- OpenRouter: judging ----------
+
+// One key, models of every vendor, OpenAI-style chat completions. The rubric + question prefix
+// and the answer are two text parts in this order, so providers with implicit prefix caching
+// can reuse the prefix across the answers to one question. No sampling parameters.
+// Structured output is requested as a strict JSON schema and only providers that support it
+// are routed to (provider.require_parameters). A model without such a provider answers
+// 400/404; it is then asked again without the schema and the JSON is parsed from the text.
+const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
+const OR_NO_SCHEMA = new Set();   // models that have no provider with structured output
+const OR_STRICT_SCHEMA = (() => {
+  const properties = Object.fromEntries(Object.entries(VERDICT_SCHEMA.properties).map(([k, v]) => [k, { type: v.type }]));
+  return { type: "object", properties, required: VERDICT_SCHEMA.required, additionalProperties: false };
+})();
+async function judgeWithOpenRouter(model, question, answer, key, customPrompt, reference) {
+  const { prefix, suffix } = buildJudgePrompt(question, answer, customPrompt, reference);
+  const call = async withSchema => {
+    const body = {
+      model,
+      messages: [{ role: "user", content: [
+        { type: "text", text: prefix },
+        { type: "text", text: suffix + "\n\nReply with ONLY a JSON object, no prose, no markdown fences." },
+      ] }],
+      ...(withSchema ? {
+        response_format: { type: "json_schema", json_schema: { name: "verdict", strict: true, schema: OR_STRICT_SCHEMA } },
+        provider: { require_parameters: true },
+      } : {}),
+    };
+    const res = await fetch(OPENROUTER_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Authorization": `Bearer ${key}` },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(600_000),
+    });
+    const raw = await res.text().catch(() => "");
+    if (!res.ok) { const e = new Error(`openrouter ${res.status} (${model}): ${raw.slice(0, 200)}`); e.status = res.status; throw e; }
+    let data;
+    try { data = JSON.parse(raw); } catch { throw new Error(`openrouter (${model}): no JSON in the response: ${raw.slice(0, 120)}`); }
+    // OpenRouter reports some provider failures with HTTP 200 and an error object
+    if (data.error) { const e = new Error(`openrouter (${model}): ${String(data.error.message || JSON.stringify(data.error)).slice(0, 200)}`); e.status = data.error.code; throw e; }
+    return data;
   };
-  return await geminiCall(geminiKey, prompt, schema, "judge/gemini");
+  let data;
+  if (OR_NO_SCHEMA.has(model)) data = await call(false);
+  else {
+    try { data = await call(true); }
+    catch (e) {
+      if (e.status !== 400 && e.status !== 404) throw e;
+      send("LOG", { level: "warn", msg: `judge/openrouter: ${model} has no provider with structured output (${e.message.slice(0, 120)}) · asking without the schema from now on` });
+      OR_NO_SCHEMA.add(model);
+      data = await call(false);
+    }
+  }
+  const choice = data.choices?.[0] || {};
+  if (choice.finish_reason === "length") throw new Error(`openrouter (${model}): answer cut at the token limit`);
+  const u = data.usage || {};
+  const cached = u.prompt_tokens_details?.cached_tokens || 0;
+  trackUsage(model, { input: u.prompt_tokens, cached, output: u.completion_tokens, cost: u.cost });
+  send("LOG", { level: "debug", msg: `  judge/openrouter: ${data.model || model} via ${data.provider || "?"} ${choice.finish_reason || "?"} · in ${u.prompt_tokens ?? "?"} · cached ${cached} · out ${u.completion_tokens ?? "?"}${typeof u.cost === "number" ? ` · $${u.cost.toFixed(5)}` : ""}` });
+  const content = choice.message?.content;
+  const text = Array.isArray(content) ? content.map(p => p.text || "").join("") : String(content || "");
+  const verdict = extractJson(text);
+  if (verdict && typeof verdict === "object" && !Array.isArray(verdict)) verdict._model = { requested: model, served: data.model || model, provider: data.provider || null, via: "openrouter" };
+  return verdict;
 }
 
 // ---------- Claude API: judging ----------
@@ -1373,7 +1482,7 @@ async function judgeWithClaude(question, answer, claudeKey, customPrompt, refere
     model: CLAUDE_MODEL,
     max_tokens: CLAUDE_MAX_TOKENS,
     output_config: { effort: CLAUDE_EFFORT },
-    tools: [{ type: "web_search_20260318", name: "web_search", max_uses: 3 }],
+    ...((reference || "").trim() ? {} : { tools: [{ type: "web_search_20260318", name: "web_search", max_uses: 3 }] }),
     // On a safety-classifier decline, re-run on the API's default fallback model in the same call.
     fallbacks: "default",
   };
@@ -1515,7 +1624,8 @@ async function rejudge(config, existingResults, runId) {
     }
   }
 
-  send("LOG", { level: "info", msg: `re-judging ${totalAnswers} answers across ${results.filter(Boolean).length} questions` });
+  const judges = judgesOf(config);
+  send("LOG", { level: "info", msg: `re-judging ${totalAnswers} answers across ${results.filter(Boolean).length} questions with ${judges.map(j => j.id).join(", ")}` });
   send("PHASE", { phase: "asking", done: 0, total: totalAnswers });
   let completed = 0;
 
@@ -1524,14 +1634,13 @@ async function rejudge(config, existingResults, runId) {
   for (const t of judgeTasks) t.warm = true;   // rejudge only queues answered cells
   await runJudgeGroups(judgeTasks, async (task) => {
     const { qi, ci, question, reference, ar } = task;
-    const [gScore, cScore] = await Promise.all([
-      withRetry(() => judgeWithGemini(question, ar.answer, config.geminiKey, config.judgePrompt, reference), 3).catch(e => ({ error: e.message })),
-      withRetry(() => judgeWithClaude(question, ar.answer, config.claudeKey, config.judgePrompt, reference), 3).catch(e => ({ error: e.message })),
-    ]);
-    send("LOG", { level: "debug", msg: `  Q${qi+1}/${ar.chatbot}: gemini=${fmtScore(gScore)} claude=${fmtScore(cScore)}` });
-    results[qi].answers[ci] = { ...ar, scores: { gemini: gScore, claude: cScore } };
+    // Only the judges of this pass are replaced; verdicts of judges that are not in the panel
+    // now stay on the answer (an earlier Gemini/Claude verdict remains as a cross-check).
+    const fresh = await judgeAll(judges, config, question, ar, reference);
+    send("LOG", { level: "debug", msg: `  Q${qi+1}/${ar.chatbot}: ${fmtVerdicts(fresh)}` });
+    results[qi].answers[ci] = { ...ar, scores: { ...(ar.scores || {}), ...fresh } };
     const rqi = (held.questions?.[qi]?.question === question) ? qi : runQi.get(question);
-    if (ownRun && rqi != null) await serialUpdate(kJudge(runId), m => { m[taskKey(rqi, ar.chatbot, ar.rep || 0)] = { gemini: gScore, claude: cScore }; });
+    if (ownRun && rqi != null) await serialUpdate(kJudge(runId), m => { const k = taskKey(rqi, ar.chatbot, ar.rep || 0); m[k] = { ...M.verdictsOf(m[k]), ...fresh }; });
     completed++;
     send("PHASE", { phase: "asking", done: completed, total: totalAnswers });
 

@@ -1036,14 +1036,33 @@
       </div>
       <div class="row two">
         <div class="field">
-          <label>Gemini API key (question gen + judge 1)</label>
+          <label>Gemini API key (question gen + optional judge)</label>
           <input id="gemini-key" type="password" placeholder="AIza…">
           <div class="hint">aistudio.google.com/apikey · gemini-4-hydrogen (questions) + gemini-4-neon (judge)</div>
         </div>
         <div class="field">
-          <label>Anthropic API key (judge 2)</label>
+          <label>Anthropic API key (infographic text + optional judge)</label>
           <input id="claude-key" type="password" placeholder="sk-ant-…">
           <div class="hint">console.anthropic.com · claude-opus-5-5 is used</div>
+        </div>
+      </div>
+      <div class="row two" style="margin-top: 16px;">
+        <div class="field">
+          <label>OpenRouter API key (judge panel)</label>
+          <input id="openrouter-key" type="password" placeholder="sk-or-…">
+          <div class="hint">openrouter.ai/keys · one key for judges of every vendor · the log shows the price of each judging pass</div>
+          <div style="margin-top:12px; font-size:12px; line-height:1.9">
+            <label style="font-size:12px;color:var(--text-quiet);display:flex;align-items:center;gap:6px;text-transform:none;letter-spacing:0;margin:4px 0"><input id="judge-gemini" type="checkbox" checked style="width:auto;flex:none"> Gemini 4 Neon as judge (direct, Gemini key)</label>
+            <label style="font-size:12px;color:var(--text-quiet);display:flex;align-items:center;gap:6px;text-transform:none;letter-spacing:0;margin:4px 0"><input id="judge-claude" type="checkbox" checked style="width:auto;flex:none"> Claude Opus 5.5 as judge (direct, Anthropic key)</label>
+          </div>
+          <div class="hint">Gemini and Claude belong to the families of two tested chatbots. With OpenRouter judges in the panel they are a cross-check and do not enter the score; uncheck them to save their cost.</div>
+        </div>
+        <div class="field">
+          <label>OpenRouter judges <span style="text-transform:none;letter-spacing:0;font-size:10px;color:var(--text-tertiary)">(one model id per line)</span></label>
+          <textarea id="openrouter-judges" rows="4" style="font-family: var(--mono); font-size: 11px; line-height: 1.55; resize: vertical;"></textarea>
+          <div class="controls" style="margin-top:8px"><button id="btn-check-judges" class="ghost" type="button">check models</button></div>
+          <div id="judge-check" class="hint" style="font-family: var(--mono); line-height:1.6"></div>
+          <div id="judge-panel-note" class="hint"></div>
         </div>
       </div>
       <div class="row two" style="margin-top: 16px;">
@@ -1055,7 +1074,7 @@
         <div class="field">
           <label>Judge Prompt <span style="text-transform:none;letter-spacing:0;font-size:10px;color:var(--text-tertiary)">(use {{QUESTION}} and {{ANSWER}})</span></label>
           <textarea id="judge-prompt" rows="12" style="font-family: var(--mono); font-size: 11px; line-height: 1.55; resize: vertical;"></textarea>
-          <div class="hint">Both judges receive this prompt. Click "re-judge" to re-score.</div>
+          <div class="hint">Every judge receives this prompt. Click "re-judge" to re-score.</div>
         </div>
       </div>
       <div class="row" style="margin-top: 16px;">
@@ -1300,7 +1319,7 @@
           <span class="eyebrow">// your rating</span>
           <span class="user-rating-status" id="user-rating-status"></span>
         </div>
-        <p class="user-rating-hint">Your scores override both judges in the table and CSV export. Judge scores stay
+        <p class="user-rating-hint">Your scores override the judges in the table and CSV export. Judge scores stay
           visible above for reference.</p>
 
         <div class="slider-row">
