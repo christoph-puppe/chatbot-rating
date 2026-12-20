@@ -332,6 +332,9 @@ const RUN_PRESETS = {
 };
 const PRESET_PLAN = { claude: "free", chatgpt: "free", gemini: "free", grok: "free" };   // all free since the fresh accounts of 2026-12-19
 function applyRunPreset(run) {
+  // v1.5.4: the custom-instructions label belongs to run 3 only. It was cleared only for runs
+  // with a preset, so "run ?" kept the run-3 sentence and every export claimed it was used.
+  if (run !== "sysprompt") $("pf-ci").value = "";
   const preset = RUN_PRESETS[run]; if (!preset) return;
   for (const cb of CHATBOTS) {
     const p = preset[cb];

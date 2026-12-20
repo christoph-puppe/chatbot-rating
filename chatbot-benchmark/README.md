@@ -205,6 +205,8 @@ Chrome aggressively throttles background tabs (timers, animations, DOM updates).
 
 ## Version
 
+**v1.5.4** — Fix: choosing "run ?" in the pre-flight left the run-3 custom-instructions text in place, so the exports and the infographic of a run without the control sentence said it had been used. Every run choice except run 3 now empties that field.
+
 **v1.5.3** — The control sentence is visible before a run asks anything: the continue summary and the log say when a status puts it in front of every question (continue keeps a run's sentence, also for questions added from a file), a new run logs whether it is on, and warns when the pre-flight still says run 3 / custom instructions while no sentence is sent.
 
 **v1.5.2** — With an OpenRouter key the direct Gemini/Claude judges are unchecked by default (they only cost money as a cross-check). Once the user sets either checkbox, that choice is kept.
