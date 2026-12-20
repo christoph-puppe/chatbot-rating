@@ -2069,7 +2069,7 @@ function handleBgMessage(msg) {
       $("btn-export-questions").classList.remove("hidden");
       $("btn-export-bundle").classList.remove("hidden");
       $("btn-blind-judge").classList.remove("hidden");
-      $("btn-rejudge").classList.remove("hidden");
+      $("btn-rejudge").classList.remove("hidden"); $("rejudge-missing-wrap")?.classList.remove("hidden");
       $("btn-rerun-transient").classList.remove("hidden");
       $("rerun-refused-wrap").classList.remove("hidden");
       break;
@@ -2082,7 +2082,7 @@ function handleBgMessage(msg) {
       $("btn-export-questions").classList.remove("hidden");
       $("btn-export-bundle").classList.remove("hidden");
       $("btn-blind-judge").classList.remove("hidden");
-      $("btn-rejudge").classList.remove("hidden");
+      $("btn-rejudge").classList.remove("hidden"); $("rejudge-missing-wrap")?.classList.remove("hidden");
       $("btn-rerun-transient").classList.remove("hidden");
       $("rerun-refused-wrap").classList.remove("hidden");
       break;
@@ -2120,6 +2120,7 @@ $("btn-rejudge").addEventListener("click", async () => {
   const config = {
     ...judgeSetup(),
     judgePrompt: $("judge-prompt")?.value?.trim() || DEFAULT_JUDGE_PROMPT,
+    onlyMissing: $("rejudge-only-missing")?.checked !== false,   // v1.5.5
     // the control sentence of the run is cut from the question before a judge sees it
     systemMessage: state.runMeta?.systemMessage ?? state.runMeta?.prompts?.system ?? state.pendingStatus?.run?.config?.systemMessage ?? "",
   };
@@ -2131,7 +2132,7 @@ $("btn-rejudge").addEventListener("click", async () => {
   setStatus("re-judging", "running");
   state.rejudgeStatus = state.pendingStatus || null;   // re-judging a loaded status file → patch it afterwards
   const answered = validResults.reduce((n, r) => n + r.answers.filter(a => statusOf(a) === "answered").length, 0);
-  log("info", `re-judging ${answered} answers in ${validResults.length} questions with the current judge prompt (${activeJudges(config).length} judge call${activeJudges(config).length === 1 ? "" : "s"} each: ${activeJudges(config).join(", ")})${state.rejudgeStatus ? ` · from the status file ${state.pendingStatusName}` : ""}`);
+  log("info", `re-judging ${answered} answers in ${validResults.length} questions ${config.onlyMissing ? "· only judges with a missing or failed verdict are asked " : ""}with the current judge prompt (up to ${activeJudges(config).length} judge call${activeJudges(config).length === 1 ? "" : "s"} each: ${activeJudges(config).join(", ")})${state.rejudgeStatus ? ` · from the status file ${state.pendingStatusName}` : ""}`);
 
   const port = chrome.runtime.connect({ name: "dashboard" });
   state.port = port;
@@ -2243,7 +2244,7 @@ function showStatusResults(snap) {
   state.results.forEach((r, i) => { if (r) renderResultRow(i, r); });
   // re-run transient acts on the service worker's run, which is not this file until ② continue.
   // re-judge works on the file directly: the new scores are written back into it (download + ② continue).
-  ["btn-export", "btn-infographic", "btn-export-questions", "btn-export-bundle", "btn-blind-judge", "btn-rejudge"].forEach(id => $(id)?.classList.remove("hidden"));
+  ["btn-export", "btn-infographic", "btn-export-questions", "btn-export-bundle", "btn-blind-judge", "btn-rejudge", "rejudge-missing-wrap"].forEach(id => $(id)?.classList.remove("hidden"));
   log("ok", `status shows ${results.filter(Boolean).length} questions with answers · exports and infographic work now, ② continue runs the open cells`);
 }
 $("status-file").addEventListener("change", async (e) => {

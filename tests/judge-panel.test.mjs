@@ -138,3 +138,51 @@ test("judgeAll: judges see the blinded text; a bad verdict becomes an error reco
   assert.ok(!("slop" in out["a/good"]));                    // slop 11 is outside 0-10 and dropped
   assert.match(out["b/bad"].error, /valid scores/);
 });
+
+test("OpenRouter judge: max_tokens is set and an in-flight 402 is waited out", async () => {
+  let n = 0; const bodies = [];
+  const bg = loadBackground(async (_u, init) => {
+    bodies.push(JSON.parse(init.body));
+    if (n++ < 2) return { ok: false, status: 402, text: async () => '{"error":{"message":"This request would exceed your available credits given your current in-flight requests. Retry after in-flight requests settle, or add credits.","code":402}}' };
+    return orReply('{"completeness": 7, "precision": 7, "slop": 2, "reasoning": "r"}');
+  });
+  const orig = globalThis.setTimeout; globalThis.setTimeout = fn => orig(fn, 0);
+  try { const v = await bg.judgeWithOpenRouter("moonshotai/kimi-k3.1-pro", "Q", "A", "k", "", ""); assert.equal(v.completeness, 7); }
+  finally { globalThis.setTimeout = orig; }
+  assert.equal(bodies.length, 3);
+  assert.ok(bodies.every(b => b.max_tokens === 16000));
+});
+
+test("OpenRouter judge: a 402 for an empty balance is not retried", async () => {
+  let n = 0;
+  const bg = loadBackground(async () => { n++; return { ok: false, status: 402, text: async () => '{"error":{"message":"Insufficient credits","code":402}}' }; });
+  await assert.rejects(() => bg.judgeWithOpenRouter("a/b", "Q", "A", "k", "", ""), /402/);
+  assert.equal(n, 1);
+});
+
+test("re-judge 'only missing': asks only judges without a valid verdict", async () => {
+  const src = readFileSync(new URL("../chatbot-benchmark/background.js", import.meta.url), "utf8").replace(/^import .*$/m, "");
+  const store = {}; const sent = [];
+  const ev = { addListener() {} };
+  const chrome = {
+    storage: { local: { get: async k => Object.fromEntries([].concat(k ?? Object.keys(store)).filter(x => x in store).map(x => [x, store[x]])), set: async o => Object.assign(store, o), remove: async () => {} } },
+    runtime: { getManifest: () => ({ version: "t" }), getPlatformInfo: async () => ({}), onConnect: ev, onInstalled: ev, onStartup: ev, onMessage: ev },
+    alarms: { onAlarm: ev, get: () => new Promise(() => {}), create() {} }, action: { onClicked: ev }, tabs: { onRemoved: ev, onUpdated: ev },
+  };
+  const calls = [];
+  const fetchImpl = async (_u, init) => { const b = JSON.parse(init.body); calls.push(b.model); return orReply('{"completeness": 6, "precision": 6, "slop": 1, "reasoning": "x"}'); };
+  const bg = new Function("chrome", "fetch", "setInterval", "clearInterval", `${src}\n;send = (t, p) => __sent.push([t, p]);\nreturn { rejudge };`.replace("__sent", "globalThis.__sent"));
+  globalThis.__sent = sent;
+  const { rejudge } = bg(chrome, fetchImpl, () => 0, () => {});
+  const ok = { completeness: 9, precision: 9 };
+  const results = [{ question: "Q", answers: [
+    { chatbot: "claude", answer: "A", status: "answered", scores: { "a/x": ok, "b/y": { error: "openrouter 402" } } },
+    { chatbot: "grok", answer: "B", status: "answered", scores: { "a/x": ok, "b/y": ok } },
+    { chatbot: "gemini", answer: "C", status: "answered", scores: { "a/x": ok } },
+  ] }];
+  await rejudge({ openrouterKey: "k", judges: { openrouter: ["a/x", "b/y"] }, onlyMissing: true }, results, null);
+  assert.deepEqual(calls.sort(), ["b/y", "b/y"]);
+  const out = sent.find(([t]) => t === "RESULTS")[1].results[0].answers;
+  assert.equal(out[0].scores["b/y"].completeness, 6); assert.equal(out[0].scores["a/x"].completeness, 9);
+  assert.equal(out[2].scores["b/y"].completeness, 6);
+});

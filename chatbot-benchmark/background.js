@@ -788,7 +788,7 @@ async function runJudging(run, questions, emitted) {
     // A record is complete when every judge of the panel has a verdict in it. A run that is
     // continued with a larger panel only asks the judges that are missing (v1.5.0).
     const rec = ((await lget(kJudge(runId))) || {})[key];
-    const todo = rec?.skipped ? [] : judges.filter(j => !rec || rec[j.id] == null);
+    const todo = rec?.skipped ? [] : judges.filter(j => !rec || rec[j.id] == null || rec[j.id].error);   // v1.5.5: failed verdicts too
     if (rec && !todo.length) { await maybeEmit(runId, qi, questions, emitted, reps); return; }
     const status = ar.status || (ar.error ? "error" : (!ar.answer ? "empty" : "answered"));
     let scored;
@@ -1406,6 +1406,13 @@ const fmtVerdicts = scored => Object.entries(scored).filter(([, v]) => v === nul
 // are routed to (provider.require_parameters). A model without such a provider answers
 // 400/404; it is then asked again without the schema and the JSON is parsed from the text.
 const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
+// v1.5.5: OpenRouter reserves credit for the largest possible answer of every request in flight.
+// Without max_tokens that is the model's full output limit, so 10 parallel answers x 3 judges
+// "exceeded the available credits" (402) on a well-funded key (run 2 re-judge: 94 of 801 calls,
+// 70 of them Kimi, the dearest output). A cap keeps the reservation small; a verdict with
+// reasoning fits far below it. An in-flight 402 is waited out instead of becoming an error.
+const OR_MAX_TOKENS = 16000;
+const OR_INFLIGHT_WAITS = [15, 30, 60, 90, 120];   // seconds
 const OR_NO_SCHEMA = new Set();   // models that have no provider with structured output
 const OR_STRICT_SCHEMA = (() => {
   const properties = Object.fromEntries(Object.entries(VERDICT_SCHEMA.properties).map(([k, v]) => [k, { type: v.type }]));
@@ -1416,6 +1423,7 @@ async function judgeWithOpenRouter(model, question, answer, key, customPrompt, r
   const call = async withSchema => {
     const body = {
       model,
+      max_tokens: OR_MAX_TOKENS,
       messages: [{ role: "user", content: [
         { type: "text", text: prefix },
         { type: "text", text: suffix + "\n\nReply with ONLY a JSON object, no prose, no markdown fences." },
@@ -1432,22 +1440,31 @@ async function judgeWithOpenRouter(model, question, answer, key, customPrompt, r
       signal: AbortSignal.timeout(600_000),
     });
     const raw = await res.text().catch(() => "");
-    if (!res.ok) { const e = new Error(`openrouter ${res.status} (${model}): ${raw.slice(0, 200)}`); e.status = res.status; throw e; }
+    if (!res.ok) { const e = new Error(`openrouter ${res.status} (${model}): ${raw.slice(0, 200)}`); e.status = res.status; e.inflight = res.status === 402 && /in-?flight/i.test(raw); throw e; }
     let data;
     try { data = JSON.parse(raw); } catch { throw new Error(`openrouter (${model}): no JSON in the response: ${raw.slice(0, 120)}`); }
     // OpenRouter reports some provider failures with HTTP 200 and an error object
     if (data.error) { const e = new Error(`openrouter (${model}): ${String(data.error.message || JSON.stringify(data.error)).slice(0, 200)}`); e.status = data.error.code; throw e; }
     return data;
   };
-  let data;
-  if (OR_NO_SCHEMA.has(model)) data = await call(false);
-  else {
-    try { data = await call(true); }
+  const ask = async () => {
+    if (OR_NO_SCHEMA.has(model)) return call(false);
+    try { return await call(true); }
     catch (e) {
       if (e.status !== 400 && e.status !== 404) throw e;
       send("LOG", { level: "warn", msg: `judge/openrouter: ${model} has no provider with structured output (${e.message.slice(0, 120)}) · asking without the schema from now on` });
       OR_NO_SCHEMA.add(model);
-      data = await call(false);
+      return call(false);
+    }
+  };
+  let data;
+  for (let i = 0; ; i++) {
+    try { data = await ask(); break; }
+    catch (e) {
+      if (!e.inflight || i >= OR_INFLIGHT_WAITS.length) throw e;
+      const s = OR_INFLIGHT_WAITS[i] + Math.random() * 10;
+      send("LOG", { level: "warn", msg: `judge/openrouter: ${model} 402, credit reserved by requests in flight · waiting ${s.toFixed(0)} s` });
+      await sleep(s * 1000);
     }
   }
   const choice = data.choices?.[0] || {};
@@ -1612,6 +1629,7 @@ async function rejudge(config, existingResults, runId) {
     r ? { ...r, answers: r.answers.map(a => ({ ...a })) } : null
   );
 
+  const judges = judgesOf(config);
   const judgeTasks = [];
   let totalAnswers = 0;
   for (let qi = 0; qi < results.length; qi++) {
@@ -1619,13 +1637,15 @@ async function rejudge(config, existingResults, runId) {
     for (let ci = 0; ci < results[qi].answers.length; ci++) {
       const ar = results[qi].answers[ci];
       if (ar.error || !ar.answer || (ar.status && ar.status !== "answered")) continue;   // judge answered cells only
-      judgeTasks.push({ qi, ci, question: results[qi].question, reference: results[qi].reference, ar });
+      // v1.5.5 "only missing": ask only the judges without a valid verdict on this answer
+      const todo = config.onlyMissing ? judges.filter(j => !ar.scores?.[j.id] || ar.scores[j.id].error) : judges;
+      if (!todo.length) continue;
+      judgeTasks.push({ qi, ci, question: results[qi].question, reference: results[qi].reference, ar, todo });
       totalAnswers++;
     }
   }
 
-  const judges = judgesOf(config);
-  send("LOG", { level: "info", msg: `re-judging ${totalAnswers} answers across ${results.filter(Boolean).length} questions with ${judges.map(j => j.id).join(", ")}` });
+  send("LOG", { level: "info", msg: `re-judging ${totalAnswers} answers across ${results.filter(Boolean).length} questions with ${judges.map(j => j.id).join(", ")}${config.onlyMissing ? ` · only missing or failed verdicts (${judgeTasks.reduce((n, t) => n + t.todo.length, 0)} judge calls)` : ""}` });
   send("PHASE", { phase: "asking", done: 0, total: totalAnswers });
   let completed = 0;
 
@@ -1636,7 +1656,7 @@ async function rejudge(config, existingResults, runId) {
     const { qi, ci, question, reference, ar } = task;
     // Only the judges of this pass are replaced; verdicts of judges that are not in the panel
     // now stay on the answer (an earlier Gemini/Claude verdict remains as a cross-check).
-    const fresh = await judgeAll(judges, config, question, ar, reference);
+    const fresh = await judgeAll(task.todo, config, question, ar, reference);
     send("LOG", { level: "debug", msg: `  Q${qi+1}/${ar.chatbot}: ${fmtVerdicts(fresh)}` });
     results[qi].answers[ci] = { ...ar, scores: { ...(ar.scores || {}), ...fresh } };
     const rqi = (held.questions?.[qi]?.question === question) ? qi : runQi.get(question);
