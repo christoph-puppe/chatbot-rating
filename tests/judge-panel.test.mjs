@@ -34,6 +34,11 @@ test("families: vendor prefix wins, product families conflict, others are neutra
   assert.equal(M.judgeFamily("meta/muse-spark-1.3"), "meta");          // "spark" alone is a Qwen alias
   assert.equal(M.judgeFamily("openai/gpt-6.1-sol"), "openai");
   assert.equal(M.judgeFamily("x-ai/grok-4.7"), "xai");
+  assert.equal(M.judgeFamily("moonshotai/kimi-k3.1-pro"), "moonshot");
+  assert.equal(M.judgeFamily("z-ai/glm-5.4"), "zhipu");
+  assert.equal(M.judgeFamily("minimax/minimax-m4"), "minimax");
+  for (const id of ["moonshotai/kimi-k3.1-pro", "z-ai/glm-5.4", "minimax/minimax-m4"]) assert.ok(M.isNeutral(id), id);
+  assert.equal(M.judgeTag("minimax/minimax-m4"), "min");
   assert.ok(M.isConflicted("openai/gpt-6.1-sol", "chatgpt"));
   assert.ok(M.isConflicted("anthropic/claude-opus-5.5", "claude"));
   assert.ok(M.isNeutral("mistralai/mistral-large-4-0"));

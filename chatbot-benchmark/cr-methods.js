@@ -30,6 +30,7 @@
     xai: ["grok"],
     zhipu: ["glm", "chatglm"],
     moonshot: ["kimi", "moonshot"],
+    minimax: ["minimax", "abab"],
     cohere: ["command", "aya"],
     microsoft: ["phi"],
     amazon: ["nova", "titan"],
@@ -68,7 +69,7 @@
     anthropic: "anthropic", google: "google", openai: "openai", "x-ai": "xai", xai: "xai",
     mistralai: "mistral", deepseek: "deepseek", qwen: "qwen", alibaba: "qwen", meta: "meta", "meta-llama": "meta",
     moonshotai: "moonshot", cohere: "cohere", microsoft: "microsoft", amazon: "amazon", nvidia: "nvidia",
-    "z-ai": "zhipu", tencent: "tencent", "ibm-granite": "ibm",
+    "z-ai": "zhipu", minimax: "minimax", tencent: "tencent", "ibm-granite": "ibm",
   };
   function judgeFamily(judge) {
     if (JUDGES[judge]) return JUDGES[judge];

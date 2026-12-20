@@ -125,7 +125,10 @@ $("autoscroll").addEventListener("change", e => state.autoscroll = e.target.chec
 // v1.5.0: the judge panel. Direct judges (Gemini, Claude) are checkboxes, OpenRouter judges a
 // list of model ids, one per line. The three defaults are from families that none of the four
 // products belongs to; "check models" verifies the ids against OpenRouter's model list.
-const DEFAULT_OR_JUDGES = ["mistralai/mistral-large-4-0", "deepseek/deepseek-v4-pro-0813", "qwen/qwen4-max"];
+// v1.5.1: Kimi K3.1, GLM 5.4 and MiniMax M4 (Christoph, 2026-12-20: the 1.5.0 defaults are
+// the weaker models). A saved list that is exactly the old default is replaced.
+const DEFAULT_OR_JUDGES = ["moonshotai/kimi-k3.1-pro", "z-ai/glm-5.4", "minimax/minimax-m4"];
+const OLD_DEFAULT_OR_JUDGES = ["mistralai/mistral-large-4-0", "deepseek/deepseek-v4-pro-0813", "qwen/qwen4-max"];
 async function loadKeys() {
   const v = await chrome.storage.local.get(["geminiKey", "claudeKey", "openrouterKey", "judgePanel"]);
   if (v.geminiKey) $("gemini-key").value = v.geminiKey;
@@ -134,7 +137,8 @@ async function loadKeys() {
   const jp = v.judgePanel || {};
   $("judge-gemini").checked = jp.gemini !== false;
   $("judge-claude").checked = jp.claude !== false;
-  $("openrouter-judges").value = (Array.isArray(jp.openrouter) ? jp.openrouter : DEFAULT_OR_JUDGES).join("\n");
+  const saved = Array.isArray(jp.openrouter) && jp.openrouter.join("\n") !== OLD_DEFAULT_OR_JUDGES.join("\n") ? jp.openrouter : DEFAULT_OR_JUDGES;
+  $("openrouter-judges").value = saved.join("\n");
   renderPanelNote();
 }
 const orJudgeIds = () => [...new Set(($("openrouter-judges")?.value || "").split(/[\s,]+/).map(x => x.trim()).filter(Boolean))];
