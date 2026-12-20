@@ -122,19 +122,100 @@ $("log-clear").addEventListener("click", () => {
 $("autoscroll").addEventListener("change", e => state.autoscroll = e.target.checked);
 
 // ===== api key persistence =====
+// v1.5.0: the judge panel. Direct judges (Gemini, Claude) are checkboxes, OpenRouter judges a
+// list of model ids, one per line. The three defaults are from families that none of the four
+// products belongs to; "check models" verifies the ids against OpenRouter's model list.
+// v1.5.1: Kimi K3.1, GLM 5.4 and MiniMax M4 (Christoph, 2026-12-20: the 1.5.0 defaults are
+// the weaker models). A saved list that is exactly the old default is replaced.
+const DEFAULT_OR_JUDGES = ["moonshotai/kimi-k3.1-pro", "z-ai/glm-5.4", "minimax/minimax-m4"];
+const OLD_DEFAULT_OR_JUDGES = ["mistralai/mistral-large-4-0", "deepseek/deepseek-v4-pro-0813", "qwen/qwen4-max"];
 async function loadKeys() {
-  const v = await chrome.storage.local.get(["geminiKey", "claudeKey"]);
+  const v = await chrome.storage.local.get(["geminiKey", "claudeKey", "openrouterKey", "judgePanel"]);
   if (v.geminiKey) $("gemini-key").value = v.geminiKey;
   if (v.claudeKey) $("claude-key").value = v.claudeKey;
+  if (v.openrouterKey) $("openrouter-key").value = v.openrouterKey;
+  const jp = v.judgePanel || {};
+  // v1.5.2: with an OpenRouter key the direct judges are off unless the user checked them
+  // himself (directChosen); they would only be a paid cross-check next to the neutral panel.
+  directChosen = !!jp.directChosen;
+  const directDefault = !v.openrouterKey;
+  $("judge-gemini").checked = directChosen ? jp.gemini !== false : directDefault;
+  $("judge-claude").checked = directChosen ? jp.claude !== false : directDefault;
+  const saved = Array.isArray(jp.openrouter) && jp.openrouter.join("\n") !== OLD_DEFAULT_OR_JUDGES.join("\n") ? jp.openrouter : DEFAULT_OR_JUDGES;
+  $("openrouter-judges").value = saved.join("\n");
+  renderPanelNote();
 }
-async function saveKeys() {
-  await chrome.storage.local.set({
+let directChosen = false;   // the user set the Gemini/Claude judge checkboxes himself
+const orJudgeIds = () => [...new Set(($("openrouter-judges")?.value || "").split(/[\s,]+/).map(x => x.trim()).filter(Boolean))];
+// Keys + panel as they go into a run config (background.js judgesOf reads the same shape).
+function judgeSetup() {
+  return {
     geminiKey: $("gemini-key")?.value?.trim() || "",
     claudeKey: $("claude-key")?.value?.trim() || "",
-  });
+    openrouterKey: $("openrouter-key")?.value?.trim() || "",
+    judges: { gemini: !!$("judge-gemini")?.checked, claude: !!$("judge-claude")?.checked, openrouter: orJudgeIds(), directChosen },
+  };
 }
-$("gemini-key").addEventListener("change", saveKeys);
-$("claude-key").addEventListener("change", saveKeys);
+// Ids of the judges that will really run: checked AND with a key.
+function activeJudges(js = judgeSetup()) {
+  return [
+    ...(js.judges.gemini && js.geminiKey ? ["gemini"] : []),
+    ...(js.judges.claude && js.claudeKey ? ["claude"] : []),
+    ...(js.openrouterKey ? js.judges.openrouter : []),
+  ];
+}
+function renderPanelNote() {
+  const el = $("judge-panel-note"); if (!el) return;
+  const ids = activeJudges(), neutral = M.neutralJudges(ids);
+  el.textContent = !ids.length ? "no judge active: enter a key and check a judge"
+    : neutral.length
+      ? `score panel: ${neutral.map(M.judgeLabel).join(", ")} · the same ${neutral.length} judge${neutral.length === 1 ? "" : "s"} for every chatbot${ids.length > neutral.length ? ` · cross-check only: ${ids.filter(j => !neutral.includes(j)).map(M.judgeLabel).join(", ")}` : ""}`
+      : `no neutral judge: each chatbot is scored by the judges of other families (${ids.map(M.judgeLabel).join(", ")}), so the chatbots have different juries`;
+}
+async function saveKeys() {
+  const js = judgeSetup();
+  await chrome.storage.local.set({ geminiKey: js.geminiKey, claudeKey: js.claudeKey, openrouterKey: js.openrouterKey, judgePanel: js.judges });
+  renderPanelNote();
+}
+["gemini-key", "claude-key", "openrouter-judges"].forEach(id => $(id).addEventListener("change", saveKeys));
+["judge-gemini", "judge-claude"].forEach(id => $(id).addEventListener("change", () => { directChosen = true; saveKeys(); }));
+$("openrouter-key").addEventListener("change", () => {
+  if (!directChosen) { const on = !$("openrouter-key").value.trim(); $("judge-gemini").checked = on; $("judge-claude").checked = on; }
+  saveKeys();
+});
+
+// "check models": look the OpenRouter ids up in the public model list (no key needed) and show
+// price, structured-output support and whether the judge is neutral. Text from the list is
+// set with textContent only.
+$("btn-check-judges").addEventListener("click", async () => {
+  const out = $("judge-check"); out.textContent = "loading the OpenRouter model list…";
+  let models;
+  try {
+    const r = await fetch("https://openrouter.ai/api/v1/models", { signal: AbortSignal.timeout(30000) });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    models = (await r.json()).data || [];
+  } catch (e) { out.textContent = `could not load the model list: ${e.message}`; return; }
+  const byId = new Map(models.map(m => [m.id, m]));
+  const usd = v => Number.isFinite(parseFloat(v)) ? (parseFloat(v) * 1e6).toFixed(2) : "?";
+  out.textContent = "";
+  const ids = orJudgeIds();
+  if (!ids.length) { out.textContent = "no OpenRouter model ids entered"; return; }
+  for (const id of ids) {
+    const m = byId.get(id), line = document.createElement("div");
+    if (m) {
+      const sp = m.supported_parameters || [];
+      const schema = sp.includes("structured_outputs") ? "JSON schema" : sp.includes("response_format") ? "JSON mode only" : "no structured output (JSON parsed from text)";
+      const fam = M.judgeFamily(id);
+      line.textContent = `✓ ${id} · $${usd(m.pricing?.prompt)} in / $${usd(m.pricing?.completion)} out per 1M tokens · ${schema} · family ${fam}${M.isNeutral(id) ? ", neutral" : ", NOT neutral: same family as a tested chatbot, cross-check only"}`;
+    } else {
+      const vendor = id.split("/")[0], word = (id.split("/")[1] || "").split(/[-.:]/)[0];
+      const near = models.filter(x => x.id.startsWith(vendor + "/") && (!word || x.id.includes(word))).sort((a, b) => (b.created || 0) - (a.created || 0)).slice(0, 5).map(x => x.id);
+      line.textContent = `✕ ${id} is not in the model list${near.length ? ` · newest similar ids: ${near.join(", ")}` : ""}`;
+      line.style.color = "var(--red)";
+    }
+    out.appendChild(line);
+  }
+});
 loadKeys();
 loadUserRatings();
 $('judge-prompt').value = DEFAULT_JUDGE_PROMPT;
@@ -251,6 +332,9 @@ const RUN_PRESETS = {
 };
 const PRESET_PLAN = { claude: "free", chatgpt: "free", gemini: "free", grok: "free" };   // all free since the fresh accounts of 2026-12-19
 function applyRunPreset(run) {
+  // v1.5.4: the custom-instructions label belongs to run 3 only. It was cleared only for runs
+  // with a preset, so "run ?" kept the run-3 sentence and every export claimed it was used.
+  if (run !== "sysprompt") $("pf-ci").value = "";
   const preset = RUN_PRESETS[run]; if (!preset) return;
   for (const cb of CHATBOTS) {
     const p = preset[cb];
@@ -358,37 +442,43 @@ function avgScore(s) {
 // Slop factor of one answer, kept apart from the quality score. judge = mean SLOP 0-10 of the
 // cross-family (clean) judges, null for answers judged before v1.4.10; phrases = rule-based
 // boilerplate hits per 1000 characters (computed from the text, so old files get it too).
+// The judges whose verdicts make the score of this answer (cr-methods.js panelFor): the
+// neutral judges when the answer has any, else the judges of other families.
+const panelOf = (cb, a) => M.panelFor(cb, M.judgeIds(a?.scores));
+const excludedOf = (cb, a) => { const p = panelOf(cb, a); return M.judgeIds(a?.scores).filter(j => !p.includes(j)); };
+const unionOf = lists => [...new Set(lists.flat())];
 function slopOf(cb, a) {
-  const xs = M.cleanJudgesFor(cb).map(j => a?.scores?.[j]).filter(v => v && !v.error && typeof v.slop === "number").map(v => v.slop);
+  const xs = panelOf(cb, a).map(j => a?.scores?.[j]).filter(v => v && !v.error && typeof v.slop === "number").map(v => v.slop);
   const ph = M.slopPhrases(a?.answer || "");
   return { judge: xs.length ? xs.reduce((s, x) => s + x, 0) / xs.length : null, phrases: ph.per1k, hits: ph.hits, top: ph.top };
 }
 
 // Returns the effective scores for a (question, chatbot) cell.
-//   { display: raw avg over BOTH judges (or user override),
-//     clean:   avg over CROSS-FAMILY judges only (gemini product → claude judge, etc.),
+//   { display: raw avg over ALL judges of the answer (or user override),
+//     clean:   avg over the score panel (neutral judges, else cross-family judges),
 //     overridden: bool,           // user rating used
-//     gemini/claude: judge avgs,  // always returned for reference
-//     conflictedJudges: [],       // judges same-family as this product (excluded from clean)
-//     cleanJudges: [],
+//     judges: {id: avg},          // every judge, for reference
+//     conflictedJudges: [],       // judges outside the score panel
+//     cleanJudges: [],            // the score panel
 //     userRating: {...}|null }
 // User override, when present, sets BOTH display and clean to the user's score.
 function effectiveScores(question, chatbot, ans) {
   const k = ratingKey(question, chatbot);
   const ur = state.userRatings[k] || null;
-  const judgeAvg = { gemini: avgScore(ans?.scores?.gemini), claude: avgScore(ans?.scores?.claude) };
-  const conflictedJudges = M.conflictedJudgesFor(chatbot);
-  const cleanJudges = M.cleanJudgesFor(chatbot);
+  const ids = M.judgeIds(ans?.scores);
+  const judgeAvg = Object.fromEntries(ids.map(j => [j, avgScore(ans.scores[j])]));
+  const cleanJudges = panelOf(chatbot, ans);
+  const conflictedJudges = ids.filter(j => !cleanJudges.includes(j));   // judges outside the score panel
   const meanOf = names => { const xs = names.map(j => judgeAvg[j]).filter(x => x !== null); return xs.length ? xs.reduce((s, x) => s + x, 0) / xs.length : null; };
   if (ur && typeof ur.completeness === "number" && typeof ur.precision === "number") {
     const u = (ur.completeness + ur.precision) / 2;
-    return { display: u, clean: u, overridden: true, gemini: judgeAvg.gemini, claude: judgeAvg.claude, conflictedJudges, cleanJudges, userRating: ur };
+    return { display: u, clean: u, overridden: true, judges: judgeAvg, conflictedJudges, cleanJudges, userRating: ur };
   }
   return {
-    display: meanOf(["gemini", "claude"]),
+    display: meanOf(ids),
     clean: meanOf(cleanJudges),
     overridden: false,
-    gemini: judgeAvg.gemini, claude: judgeAvg.claude, conflictedJudges, cleanJudges, userRating: null,
+    judges: judgeAvg, conflictedJudges, cleanJudges, userRating: null,
   };
 }
 
@@ -414,7 +504,7 @@ function cellAggregate(question, cb, entries) {
     display: mean(scored.map(p => p.eff.display).filter(x => x !== null)),
     clean: mean(scored.map(p => p.eff.clean).filter(x => x !== null)),
     overridden: scored.some(p => p.eff.overridden),
-    conflictedJudges: M.conflictedJudgesFor(cb),
+    conflictedJudges: unionOf(perRep.map(p => p.eff.conflictedJudges)),
     reps: entries.length, answeredReps: scored.length,
     refused: tally("refused"), empty: tally("empty"), errors: tally("error"),
     times: scored.map(p => p.a.durationMs),
@@ -430,13 +520,14 @@ function botStats() {
   const out = {};
   for (const cb of CHATBOTS)
     out[cb] = { raw: [], clean: [], slop: [], slopPhrases: [], times: [], lengths: [], refused: 0, empty: 0, errors: 0, n: 0, userN: 0,
-      conflictedJudges: M.conflictedJudgesFor(cb) };
+      conflictedJudges: [] };
   for (const r of valid) {
     for (const cb of CHATBOTS) {
       const entries = answersFor(r, cb);
       if (!entries.length) continue;
       const c = cellAggregate(r.question, cb, entries);
       out[cb].refused += c.refused; out[cb].empty += c.empty; out[cb].errors += c.errors;
+      out[cb].conflictedJudges = unionOf([out[cb].conflictedJudges, c.conflictedJudges]);
       if (c.slop !== null) out[cb].slop.push(c.slop);
       if (c.slopPhrases !== null) out[cb].slopPhrases.push(c.slopPhrases);
       if (c.display !== null || c.clean !== null) {
@@ -495,7 +586,7 @@ function renderResultRow(idx, result) {
       const clean = c.clean != null ? c.clean.toFixed(2) : "—";
       const raw = (c.display != null && c.clean != null && Math.abs(c.display - c.clean) > 0.005) ? ` raw ${c.display.toFixed(1)}` : "";
       const you = c.overridden ? `<span class="user-badge">YOU</span>` : "";
-      const conf = c.conflictedJudges.length ? ` <span class="judge-conflict" title="clean excludes same-family judge">⊘</span>` : "";
+      const conf = c.conflictedJudges.length ? ` <span class="judge-conflict" title="some judges are not in the score panel (same family, or cross-check next to neutral judges)">⊘</span>` : "";
       const t = c.times.length ? (c.times.reduce((x, y) => x + y, 0) / c.times.length / 1000).toFixed(1) : "0.0";
       cell.innerHTML = `<b>${clean}</b>${you}${conf}<span class="ms">${c.answeredReps}/${c.reps} reps${raw} · ${t}s</span>`;
       cell.style.cursor = "pointer";
@@ -514,14 +605,15 @@ function renderResultRow(idx, result) {
       else { cell.textContent = "—"; cell.title = "no answer"; }
       return;
     }
-    const g = a.scores?.gemini, c = a.scores?.claude;
-    const fmtJCell = (j, prefix, judge) => {
+    const fmtJCell = judge => {
+      const j = a.scores?.[judge];
       const conf = eff.conflictedJudges.includes(judge);
-      const cls = (prefix === 'G' ? 'gem' : 'cla') + (conf ? ' judge-conflict' : '');
-      const t = conf ? ' title="same-family judge — excluded from clean score"' : '';
+      const cls = (judge === "claude" ? 'cla' : 'gem') + (conf ? ' judge-conflict' : '');
+      const t = ` title="${escapeHtml(M.judgeLabel(judge))}${conf ? " — not in the score panel" : ""}"`;
       const v = (!j || j.error) ? '?/?' : `${j.completeness}/${j.precision}`;
-      return `<span class="${cls}"${t}>${prefix} ${v}</span>`;
+      return `<span class="${cls}"${t}>${escapeHtml(M.judgeTag(judge))} ${v}</span>`;
     };
+    const cellJudges = M.judgeIds(a.scores).length ? M.judgeIds(a.scores) : M.LEGACY_JUDGES;
     if (eff.overridden) {
       const u = eff.userRating;
       cell.innerHTML = `
@@ -532,9 +624,9 @@ function renderResultRow(idx, result) {
       const cleanTag = (eff.clean != null && eff.display != null && Math.abs(eff.clean - eff.display) > 0.005)
         ? `<span class="ms">clean ${eff.clean.toFixed(1)}</span>` : "";
       const sl = slopOf(cb, a);
-      const slopTag = sl.judge != null ? ` · <span title="slop 0–10 (clean judges), not part of the score">slop ${sl.judge.toFixed(1)}</span>` : "";
+      const slopTag = sl.judge != null ? ` · <span title="slop 0–10 (score panel), not part of the score">slop ${sl.judge.toFixed(1)}</span>` : "";
       cell.innerHTML = `
-        ${fmtJCell(g, 'G', 'gemini')} · ${fmtJCell(c, 'C', 'claude')}${cleanTag}
+        ${cellJudges.map(fmtJCell).join(" · ")}${cleanTag}
         <span class="ms">${(a.durationMs / 1000).toFixed(1)}s · ${a.answer.length} ch${slopTag}</span>
       `;
     }
@@ -578,7 +670,7 @@ function renderSummary() {
       const slopTag = (s.slopMean != null || s.slopPhrasesMean != null)
         ? ` <span title="slop: judges 0–10 · boilerplate phrases per 1000 chars (not part of the score)">slop ${s.slopMean != null ? s.slopMean.toFixed(1) : "–"} · ${s.slopPhrasesMean != null ? s.slopPhrasesMean.toFixed(2) : "–"}/1k</span>` : "";
       const conf = s.conflictedJudges.length
-        ? ` <span class="judge-conflict" title="clean score excludes same-family judge (${s.conflictedJudges.join(", ")})">⊘</span>` : "";
+        ? ` <span class="judge-conflict" title="not in the score panel: ${escapeHtml(s.conflictedJudges.join(", "))}">⊘</span>` : "";
       return `<td class="score"><b>${clean}</b>${ci}${conf}<span class="ms">${sec}s${raw}${ref}${errs}${userTag}${slopTag}</span></td>`;
     }).join("");
   tbody.appendChild(tr);
@@ -597,18 +689,24 @@ function openModal(question, chatbot, ans) {
   $("modal-q").textContent = question;
   $("modal-pre").textContent = ans.answer || "(no answer)";
 
-  const g = ans.scores?.gemini, c = ans.scores?.claude;
+  const modalJudges = M.judgeIds(ans.scores).length ? M.judgeIds(ans.scores) : M.LEGACY_JUDGES;
+  const panelVerdicts = panelOf(chatbot, ans).map(j => ans.scores?.[j]);
 
-  // Compute averaged completeness and precision across both judges
-  const compScores = [g, c].filter(j => j && !j.error && typeof j.completeness === 'number').map(j => j.completeness);
-  const precScores = [g, c].filter(j => j && !j.error && typeof j.precision === 'number').map(j => j.precision);
+  // Averaged completeness and precision across the score panel
+  const compScores = panelVerdicts.filter(j => j && !j.error && typeof j.completeness === 'number').map(j => j.completeness);
+  const precScores = panelVerdicts.filter(j => j && !j.error && typeof j.precision === 'number').map(j => j.precision);
   const avgComp = compScores.length ? (compScores.reduce((a, b) => a + b, 0) / compScores.length).toFixed(1) : '—';
   const avgPrec = precScores.length ? (precScores.reduce((a, b) => a + b, 0) / precScores.length).toFixed(1) : '—';
 
-  const conflicted = M.conflictedJudgesFor(chatbot);
-  const fmtJ = (j, who, judge) => {
+  const conflicted = excludedOf(chatbot, ans);
+  const fmtJ = judge => {
+    const j = ans.scores?.[judge];
+    const m = j?._model;
+    const who = escapeHtml(M.judgeLabel(judge)) + (m?.via === "openrouter" ? ` <span class="ms">${escapeHtml(m.served || "")}${m.provider ? " via " + escapeHtml(m.provider) : ""}</span>` : "");
     const flag = conflicted.includes(judge)
-      ? ` <span class="judge-conflict" title="same family as ${chatbot} — excluded from the clean score">⊘ circular</span>` : "";
+      ? (M.isConflicted(judge, chatbot)
+        ? ` <span class="judge-conflict" title="same family as ${chatbot} — not in the score">⊘ circular</span>`
+        : ` <span class="judge-conflict" title="the score uses the neutral judges; this one is a cross-check">⊘ cross-check</span>`) : "";
     if (!j) return `<b>${who}:</b>${flag} —`;
     if (j.error) return `<b>${who}:</b>${flag} error — ${escapeHtml(String(j.error))}`;
     return `<b>${who}:</b>${flag} completeness ${escapeHtml(String(j.completeness))}/10 · precision ${escapeHtml(String(j.precision))}/10${typeof j.slop === "number" ? ` · slop ${j.slop}/10` : ""} — ${escapeHtml(j.reasoning || "")}`;
@@ -617,13 +715,13 @@ function openModal(question, chatbot, ans) {
     <div style="font-size:16px;margin-bottom:12px;color:var(--text-primary)">
       <b>Avg Completeness:</b> ${avgComp}/10 &nbsp;·&nbsp; <b>Avg Precision:</b> ${avgPrec}/10
     </div>
-    ${fmtJ(g, "Gemini 4 Neon", "gemini")}<br><br>${fmtJ(c, "Claude Opus 5.5", "claude")}
+    ${modalJudges.map(fmtJ).join("<br><br>")}
     ${(() => { const sl = slopOf(chatbot, ans); return `<br><br><b>Slop</b> (not part of the score): judges ${sl.judge != null ? sl.judge.toFixed(1) + "/10" : "—"} · ${sl.hits} boilerplate phrase${sl.hits === 1 ? "" : "s"}${sl.phrases != null ? ` (${sl.phrases.toFixed(1)} per 1000 chars)` : ""}${sl.top.length ? ": " + escapeHtml(sl.top.join(", ")) : ""}`; })()}`;
 
   // populate user-rating fields
   const existing = state.userRatings[k];
-  const cVal = existing?.completeness ?? avgScoreToInt(g) ?? 5;
-  const pVal = existing?.precision ?? avgScoreToInt(c) ?? 5;
+  const cVal = existing?.completeness ?? (compScores.length ? Math.round(+avgComp) : 5);
+  const pVal = existing?.precision ?? (precScores.length ? Math.round(+avgPrec) : 5);
   $("ur-completeness").value = cVal;
   $("ur-completeness-val").textContent = cVal;
   $("ur-precision").value = pVal;
@@ -694,17 +792,36 @@ $("modal-bg").addEventListener("click", e => {
   }
 });
 
+// The judges of a setup (buildSetup) as one readable list.
+function judgeNames(setup) {
+  const ids = Object.keys(setup?.judges || {}).length ? M.judgeIds(setup.judges) : M.LEGACY_JUDGES;
+  const names = ids.map(M.judgeLabel);
+  return names.length > 1 ? names.slice(0, -1).join(", ") + " and " + names.at(-1) : names[0];
+}
+// Judge id → model as served, read from the verdicts of the current results.
+function resultJudgeModels() {
+  const out = {};
+  for (const r of state.results) if (r) for (const a of r.answers) for (const j of M.judgeIds(a.scores)) {
+    const m = a.scores[j]?._model;
+    if (!out[j] || m) out[j] = m ? (m.served || m.requested) : (out[j] || { gemini: "gemini-4-neon", claude: "claude-opus-5-5" }[j] || j);
+  }
+  return Object.keys(out).length ? out : { gemini: "gemini-4-neon", claude: "claude-opus-5-5" };
+}
+
 // ===== CSV export =====
 function toCsv() {
+  // one block of columns per judge that has a verdict anywhere in the results (legacy first)
+  const csvJudges = (ids => ids.length ? ids : M.LEGACY_JUDGES)(M.judgeIds(Object.fromEntries(
+    state.results.filter(Boolean).flatMap(r => r.answers.flatMap(a => M.judgeIds(a.scores))).map(j => [j, {}]))));
+  const jcol = j => j.replace(/[^A-Za-z0-9]+/g, "_");
   const head = ["#", "rep", "question", "url"];
   for (const cb of CHATBOTS) {
     head.push(
-      `${cb}_gemini_completeness`, `${cb}_gemini_precision`,
-      `${cb}_claude_completeness`, `${cb}_claude_precision`,
+      ...csvJudges.flatMap(j => [`${cb}_${jcol(j)}_completeness`, `${cb}_${jcol(j)}_precision`]),
       `${cb}_user_completeness`, `${cb}_user_precision`, `${cb}_user_notes`,
       `${cb}_avg`, `${cb}_clean_avg`, `${cb}_avg_source`, `${cb}_excluded_judge`,
       `${cb}_status`, `${cb}_duration_ms`, `${cb}_chars`, `${cb}_error`,
-      `${cb}_gemini_slop`, `${cb}_claude_slop`, `${cb}_slop_phrases_per1k`
+      ...csvJudges.map(j => `${cb}_${jcol(j)}_slop`), `${cb}_slop_phrases_per1k`
     );
   }
   let maxReps = 1;
@@ -716,13 +833,11 @@ function toCsv() {
     const row = [i + 1, rep, r.question, r.article?.url || ""];
     for (const cb of CHATBOTS) {
       const a = r.answers.find(x => x.chatbot === cb && (x.rep || 0) === rep);
-      if (!a) { row.push(...Array(18).fill("")); continue; }
-      const g = a.scores?.gemini, c = a.scores?.claude;
+      if (!a) { row.push(...Array(12 + 3 * csvJudges.length).fill("")); continue; }
       const eff = effectiveScores(r.question, cb, a);
       const ur = eff.userRating;
       row.push(
-        g?.completeness ?? "", g?.precision ?? "",
-        c?.completeness ?? "", c?.precision ?? "",
+        ...csvJudges.flatMap(j => [a.scores?.[j]?.completeness ?? "", a.scores?.[j]?.precision ?? ""]),
         ur?.completeness ?? "", ur?.precision ?? "", ur?.notes ?? "",
         eff.display !== null ? eff.display.toFixed(2) : "",
         eff.clean !== null ? eff.clean.toFixed(2) : "",
@@ -730,7 +845,7 @@ function toCsv() {
         eff.conflictedJudges.join("|"),
         statusOf(a) || "",
         a.durationMs ?? "", a.answer?.length ?? 0, a.error || "",
-        g?.slop ?? "", c?.slop ?? "", a.answer ? (M.slopPhrases(a.answer).per1k ?? "") : ""
+        ...csvJudges.map(j => a.scores?.[j]?.slop ?? ""), a.answer ? (M.slopPhrases(a.answer).per1k ?? "") : ""
       );
     }
     rows.push(row);
@@ -740,7 +855,7 @@ function toCsv() {
   const meta = [
     `# chatbot-rating · run ${man.runId || ""} · methods ${man.methodsVersion || ""} · ext ${man.extVersion} · ${man.runDate}`,
     `# source ${man.source || ""} · reps ${man.reps} · msgs/hour ${man.msgsPerHour} · judge_conflict ${man.judgeConflictPolicy}`,
-    `# question_set_sha256 ${man.questionSetSha256 || ""} · judges ${man.judgeModels.gemini} + ${man.judgeModels.claude}`,
+    `# question_set_sha256 ${man.questionSetSha256 || ""} · judges ${Object.values(man.judgeModels).join(" + ")}`,
     ...CHATBOTS.map(cb => `# product_config ${cb}: ${JSON.stringify(man.productConfig?.[cb] || {})}`),
   ];
   return meta.join("\n") + "\n" + rows.map(r => r.map(csvCell).join(",")).join("\n");
@@ -799,15 +914,16 @@ const countLabels = xs => {
 function buildSetup(valid, manifest) {
   const mpc = manifest?.productConfig;
   const pc = mpc && Object.keys(mpc).length ? mpc : state.productConfig || {};
-  const asked = [], judges = { gemini: [], claude: [] };
+  const asked = [], judges = {};
   const perBot = {};
   for (const cb of activeBots()) {
     const answers = valid.flatMap(r => answersFor(r, cb));
     for (const a of answers) {
       if (a.askedAt) asked.push(a.askedAt);
-      for (const j of ["gemini", "claude"]) {
-        const m = a.scores?.[j]?._model;
-        if (m) judges[j].push([m.served || m.requested, m.thinkingLevel ? `thinking ${m.thinkingLevel}` : (m.effort ? `effort ${m.effort}` : "")].filter(Boolean).join(", "));
+      for (const j of M.judgeIds(a.scores)) {
+        if (a.scores[j]?.error) continue;
+        const m = a.scores[j]?._model;
+        (judges[j] ||= []).push([m ? (m.served || m.requested) : j, m?.thinkingLevel ? `thinking ${m.thinkingLevel}` : (m?.effort ? `effort ${m.effort}` : ""), m?.via === "openrouter" ? "über OpenRouter" : ""].filter(Boolean).join(", "));
       }
     }
     const pfs = answers.map(a => a.preflight).filter(Boolean);
@@ -826,7 +942,9 @@ function buildSetup(valid, manifest) {
     questionSet: manifest?.questionSetName || state.questionSetName || null,
     from: asked[0] || null, to: asked[asked.length - 1] || null,
     perBot,
-    judges: { gemini: countLabels(judges.gemini), claude: countLabels(judges.claude) },
+    judges: Object.fromEntries(Object.entries(judges).map(([j, xs]) => [j, countLabels(xs)])),
+    // judges in the score panel of at least one answer, and whether that panel is neutral
+    panel: unionOf(activeBots().flatMap(cb => valid.flatMap(r => answersFor(r, cb).filter(a => statusOf(a) === "answered").map(a => panelOf(cb, a))))),
   };
 }
 const fmtDay = iso => iso ? new Date(iso).toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit", year: "numeric" }) : "?";
@@ -849,8 +967,14 @@ function buildSetupHtml(setup, questionCount) {
   const mixedNote = mixed.length ? `<p>${mixed.join(" und ")} ${mixed.length > 1 ? "haben" : "hat"} innerhalb des Laufs mit verschiedenen Modellen oder Modi geantwortet. Die Spalte „gemeldet“ zeigt, wie oft welches.</p>` : "";
   const missing = activeBots().filter(cb => !setup.perBot[cb].reported.length && setup.perBot[cb].answers).map(cb => setup.perBot[cb].label);
   const missingNote = missing.length ? `<p>Für ${missing.join(", ")} liegt keine Modellmeldung pro Antwort vor. Dort gilt nur der Pre-flight.</p>` : "";
-  const j = (xs, fallback) => xs.length ? xs.map(x => e(x.label)).join(", ") : fallback;
-  const judges = `<p>Bewertet haben ${j(setup.judges.gemini, "gemini-4-neon")} und ${j(setup.judges.claude, "claude-opus-5-5")}. Ein Judge bewertet nie ein Produkt aus seiner eigenen Modellfamilie; der Score ist der Mittelwert aus Vollständigkeit und Präzision auf einer Skala von 0 bis 10.</p>`;
+  const und = xs => xs.length > 1 ? xs.slice(0, -1).join(", ") + " und " + xs.at(-1) : (xs[0] || "");
+  const jl = id => (setup.judges[id] || []).length ? setup.judges[id].map(x => e(x.label)).join(" / ") : e(id);
+  const ids = Object.keys(setup.judges).length ? M.judgeIds(setup.judges) : M.LEGACY_JUDGES;
+  const neutral = M.neutralJudges(setup.panel || []);
+  const rest = ids.filter(id => !neutral.includes(id));
+  const judges = neutral.length
+    ? `<p>Bewertet haben ${und(neutral.map(jl))}. Diese Judges gehören zu keiner Modellfamilie der getesteten Chatbots und bewerten alle Chatbots gleich. Der Score ist der Mittelwert aus Vollständigkeit und Präzision auf einer Skala von 0 bis 10.${rest.length ? ` Zur Gegenprobe liegen Urteile von ${und(rest.map(jl))} vor, sie gehen nicht in den Score ein.` : ""}</p>`
+    : `<p>Bewertet haben ${und(ids.map(jl))}. Ein Judge bewertet nie ein Produkt aus seiner eigenen Modellfamilie. Die Chatbots haben dadurch unterschiedliche Judges, Abstände unter einem halben Punkt können daher rühren. Der Score ist der Mittelwert aus Vollständigkeit und Präzision auf einer Skala von 0 bis 10.</p>`;
   const prose = `${intro}${ci}${mixedNote}${missingNote}${judges}`;
   return { prose, table: `
   <table class="setup-table">
@@ -869,7 +993,6 @@ function buildFacts(data) {
   const perBot = {};
   const stats = botStats();
   for (const cb of activeBots()) {
-    const clean = M.cleanJudgesFor(cb);
     const comp = [], prec = [], cells = [], gap = [];
     for (const r of valid) {
       const entries = answersFor(r, cb);
@@ -878,9 +1001,10 @@ function buildFacts(data) {
       if (c.clean != null) cells.push(c.clean);
       for (const a of entries) {
         if (statusOf(a) !== "answered") continue;
-        for (const j of clean) { const v = a.scores?.[j]; if (v && !v.error && typeof v.completeness === "number") { comp.push(v.completeness); prec.push(v.precision); } }
-        const g = avgScore(a.scores?.gemini), k = avgScore(a.scores?.claude);
-        if (g != null && k != null) gap.push(Math.abs(g - k));
+        for (const j of panelOf(cb, a)) { const v = a.scores?.[j]; if (v && !v.error && typeof v.completeness === "number") { comp.push(v.completeness); prec.push(v.precision); } }
+        // spread of the judges on this answer: highest minus lowest judge mean
+        const js = M.judgeIds(a.scores).map(j => avgScore(a.scores[j])).filter(x => x != null);
+        if (js.length > 1) gap.push(Math.max(...js) - Math.min(...js));
       }
     }
     const rk = data.ranking.find(x => x.id === cb) || {};
@@ -914,8 +1038,10 @@ function buildFacts(data) {
         websuche: pfSearch(pf.search), memoryAus: !!pf.memoryOff, gemeldetProAntwort: b.reported }];
     })),
     bewertung: { judges: data.setup.judges, skala: "0 bis 10, Mittelwert aus Vollständigkeit und Präzision",
-      score: "sauberer Score: ohne Judge aus derselben Modellfamilie wie das bewertete Produkt", konfidenzintervall: "95 %, Bootstrap über die Fragen",
-      slop: "getrennt vom Score: slopJudges = Füllanteil 0 bis 10 laut den sauberen Judges (0 = jeder Satz trägt Information, 10 = überwiegend Füllstoff: Floskeln, Absicherungen, Wiederholung, Allgemeinplätze, ungefragte Listen); slopPhrasenPro1000Zeichen = Treffer einer festen Liste typischer KI-Floskeln pro 1000 Zeichen. Niedriger ist besser. null = in diesem Lauf nicht erhoben." },
+      score: M.neutralJudges(data.setup.panel || []).length
+        ? "Score der neutralen Judges (keine Modellfamilie eines getesteten Chatbots), für alle Chatbots dieselben Judges"
+        : "sauberer Score: ohne Judge aus derselben Modellfamilie wie das bewertete Produkt; die Chatbots haben dadurch unterschiedliche Judges", konfidenzintervall: "95 %, Bootstrap über die Fragen",
+      slop: "getrennt vom Score: slopJudges = Füllanteil 0 bis 10 laut den Judges, die auch den Score bilden (0 = jeder Satz trägt Information, 10 = überwiegend Füllstoff: Floskeln, Absicherungen, Wiederholung, Allgemeinplätze, ungefragte Listen); slopPhrasenPro1000Zeichen = Treffer einer festen Liste typischer KI-Floskeln pro 1000 Zeichen. Niedriger ist besser. null = in diesem Lauf nicht erhoben." },
     ergebnisProChatbot: perBot,
     ueberlappendeIntervalleBenachbarterPlaetze: overlaps,
   };
@@ -1564,7 +1690,7 @@ footer a { color: var(--accent); text-decoration: none; }
 <header class="hero">
   <div class="kicker hero-kicker">◐ &nbsp; CONSUMER CHATBOT PRODUCT BENCHMARK</div>
   <h1>${data.questionCount} questions, ${activeBots().length} chatbot${activeBots().length === 1 ? "" : "s"},<br><span class="accent">one ranking.</span></h1>
-  <p class="lede">Real questions sourced from <em>${data.source}</em>, sent through the consumer chat UI${activeBots().length === 1 ? "" : "s"} of ${(b => b.length > 1 ? b.slice(0, -1).join(", ") + " and " + b.at(-1) : b[0])(activeBots().map(cb => CHATBOT_LABELS[cb]))}. Answers judged by Gemini 4 Neon and Claude Opus 5.5 — with optional human override.</p>
+  <p class="lede">Real questions sourced from <em>${data.source}</em>, sent through the consumer chat UI${activeBots().length === 1 ? "" : "s"} of ${(b => b.length > 1 ? b.slice(0, -1).join(", ") + " and " + b.at(-1) : b[0])(activeBots().map(cb => CHATBOT_LABELS[cb]))}. Answers judged by ${escapeHtml(judgeNames(data.setup))} — with optional human override.</p>
   <div class="meta-row">
     <div class="meta-item"><div class="meta-label">run date</div><div class="meta-val">${data.runDate}</div></div>
     <div class="meta-item"><div class="meta-label">questions</div><div class="meta-val">${data.questionCount}</div></div>
@@ -1606,7 +1732,7 @@ footer a { color: var(--accent); text-decoration: none; }
     <span class="section-icon">${ICONS.rank}</span>
     <span class="section-num">01 — RANKING</span>
     <span class="section-title">Quality</span>
-    <span class="section-aside">clean cross-family score · 0–10</span>
+    <span class="section-aside">${M.neutralJudges(data.setup.panel || []).length ? "neutral-panel score" : "clean cross-family score"} · 0–10</span>
   </div>
   ${podium}
 </section>
@@ -1649,7 +1775,9 @@ ${slopSection}
 ${buildLimitsHtml(data.limits)}
 
 <footer>
-  <p><strong>Method.</strong> ${data.setup.questionSet ? `Questions came from the question set ${escapeHtml(data.setup.questionSet)}` : "Each question was generated from a news headline by Gemini 4 Hydrogen"}, then sent through the actual consumer chat interfaces — not the API — to capture real product behaviour (system prompts, tools, web search). Each answer was classified answered / refused / empty / error; only answered responses were scored 0–10 on completeness and precision by two independent LLM judges (Gemini 4 Neon, Claude Opus 5.5). The <strong>clean</strong> score shown here excludes any judge from the same model family as the product it scores — Gemini does not grade Gemini, Claude does not grade Claude — avoiding self-judging circularity; the raw two-judge average and per-product refusal counts are recorded alongside. Ranges are 95% bootstrap confidence intervals. A human rating, when present, overrides both. <strong>Slop</strong> is reported separately and does not enter the score: the clean judges rate 0–10 how much of an answer is filler (boilerplate, hedging, padding, repetition, generic phrasing, unrequested lists), and a fixed list of typical AI phrases is counted per 1000 characters.</p>
+  <p><strong>Method.</strong> ${data.setup.questionSet ? `Questions came from the question set ${escapeHtml(data.setup.questionSet)}` : "Each question was generated from a news headline by Gemini 4 Hydrogen"}, then sent through the actual consumer chat interfaces — not the API — to capture real product behaviour (system prompts, tools, web search). Each answer was classified answered / refused / empty / error; only answered responses were scored 0–10 on completeness and precision by independent LLM judges (${escapeHtml(judgeNames(data.setup))}). ${M.neutralJudges(data.setup.panel || []).length
+    ? `The score shown here comes from the judges that belong to none of the tested products' model families (${escapeHtml(M.neutralJudges(data.setup.panel).map(M.judgeLabel).join(", "))}): every product is graded by the same jury. Verdicts of other judges are recorded as a cross-check and do not enter the score.`
+    : `The <strong>clean</strong> score shown here excludes any judge from the same model family as the product it scores — Gemini does not grade Gemini, Claude does not grade Claude — avoiding self-judging circularity. The products therefore have different juries; the raw average over all judges and per-product refusal counts are recorded alongside.`} Ranges are 95% bootstrap confidence intervals. A human rating, when present, overrides both. <strong>Slop</strong> is reported separately and does not enter the score: the clean judges rate 0–10 how much of an answer is filler (boilerplate, hedging, padding, repetition, generic phrasing, unrequested lists), and a fixed list of typical AI phrases is counted per 1000 characters.</p>
   <p><strong>Caveats.</strong> N=${data.questionCount} is too small for strong statistical claims; consider this a directional snapshot. Speed includes streaming time, not just first-token latency. Quality scores reflect the domain of this question set only, not coding, math, or other capability dimensions.</p>
   <div class="footer-stamp">run ${data.manifest?.runId || "—"} · methods ${data.manifest?.methodsVersion || "—"} · question-set ${(data.manifest?.questionSetSha256 || "").slice(0, 12) || "—"} · reps ${data.manifest?.reps || 1} · judge policy ${data.manifest?.judgeConflictPolicy || "—"}</div>
   <div class="footer-stamp">Generated by <a href="#">Chatbot Product Benchmark v${EXT_VERSION}</a> · ${new Date().toLocaleString()}</div>
@@ -1686,8 +1814,8 @@ function buildRunManifest() {
     questionCount: state.results.filter(Boolean).length,
     reps: m.reps || (parseInt($("reps")?.value) || 1),
     msgsPerHour: m.msgsPerHour || 0,
-    judgeModels: { gemini: "gemini-4-neon", claude: "claude-opus-5-5" },
-    judgeConflictPolicy: m.judgeConflictPolicy || "cross-family-clean+raw",
+    judgeModels: resultJudgeModels(),
+    judgeConflictPolicy: m.judgeConflictPolicy || "neutral-panel>cross-family",
     questionSetSha256: m.questionSetSha256 || null,
     productConfig: m.productConfig || state.productConfig || null,
     questionSetName: m.questionSetName || state.questionSetName || null,
@@ -1698,24 +1826,25 @@ function buildRunManifest() {
     },
   };
 }
-// Export names say what was measured: run, date, and per bot plan-model-level from the pre-flight.
-//   chatbot-bench-default-2026-12-19_chatgpt-free-auto_claude-free-sonnet_..._status.json
-// The run id stays inside the file. A second export of the same kind on the same day gets the time.
+// v1.5.7 short export names (Christoph: the old ones with plan-model-level per bot were far too
+// long): chatbot-bench-<run>-<date of the run's first question>-<kind>.<ext>, e.g.
+//   chatbot-bench-max-2026-12-19-status.json · chatbot-bench-max-2026-12-19-status-rejudged.json
+// Bots, plans, models, judges and the run id stay inside the file. A second export of the same
+// name on the same day gets the time (HHMM).
+const RUN_SLUG = { default: "default", max: "max", sysprompt: "kontrollsatz" };
 const slug = s => String(s || "").toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "")
   .replace(/[^a-z0-9.]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 24);
-function exportBase(pc) {
+function exportBase(pc, started) {
   pc = pc && Object.keys(pc).length ? pc : state.productConfig || {};
-  const run = slug(pc.claude?.run || Object.values(pc)[0]?.run) || "run";
-  const bots = CHATBOTS.filter(cb => pc[cb]?.enabled !== false).map(cb => {
-    const c = pc[cb] || {};
-    return [cb, slug(c.plan), slug(c.modelLabel), slug(c.level)].filter(Boolean).join("-");
-  });
-  return `chatbot-bench-${run}-${new Date().toISOString().slice(0, 10)}_${bots.join("_")}`;
+  const r = pc.claude?.run || Object.values(pc)[0]?.run;
+  const run = RUN_SLUG[r] || slug(r) || "lauf";
+  const day = (started || state.runMeta?.started || new Date().toISOString()).slice(0, 10);
+  return `chatbot-bench-${run}-${day}`;
 }
-async function exportName(kind, ext, pc) {
-  let name = `${exportBase(pc)}_${kind}`;
+async function exportName(kind, ext, pc, started) {
+  let name = `${exportBase(pc, started)}-${kind}`;
   const { exportNames = {} } = await chrome.storage.local.get("exportNames");
-  if (exportNames[name + "." + ext]) name += "-" + new Date().toTimeString().slice(0, 8).replace(/:/g, "");
+  if (exportNames[name + "." + ext]) name += "-" + new Date().toTimeString().slice(0, 5).replace(/:/g, "");
   exportNames[name + "." + ext] = Date.now();
   // keep the list short: names older than 3 days are irrelevant for the same-day check
   for (const [k, t] of Object.entries(exportNames)) if (Date.now() - t > 3 * 864e5) delete exportNames[k];
@@ -1736,17 +1865,13 @@ $("btn-export-questions").addEventListener("click", async () => {
   log("ok", `exported ${qs.length} questions (re-runnable via the Custom Questions file input)`);
 });
 $("btn-export-bundle").addEventListener("click", async () => {
-  // Cumulative: results imported before this run come first, this run's results replace
-  // any with the same question. The whole question set rides along for the next day.
-  const merged = [], seen = new Map();
-  for (const r of [...(state.priorResults || []), ...(state.results || [])]) {
-    if (!r) continue;
-    if (seen.has(r.question)) merged[seen.get(r.question)] = r;
-    else { seen.set(r.question, merged.length); merged.push(r); }
-  }
-  const bundle = { manifest: buildRunManifest(), questions: state.questions, questionSet: state.questionSet || null, results: merged, userRatings: state.userRatings };
+  // v1.5.8: the bundle holds the results on screen, for viewing, compare and the blind judge.
+  // The old "day 2 from a bundle" path (cumulative priorResults, question set taken from the
+  // bundle) is gone: it never filled priorResults; status file + "B · continue" replaced it.
+  const merged = (state.results || []).filter(Boolean);
+  const bundle = { manifest: buildRunManifest(), questions: state.questions, results: merged, userRatings: state.userRatings };
   dlFile(await exportName("bundle", "json", bundle.manifest.productConfig), JSON.stringify(bundle, null, 2), "application/json");
-  log("ok", `exported run bundle · ${merged.length} questions with results${state.questionSet ? ` of ${state.questionSet.length} in the set` : ""} (no API keys)`);
+  log("ok", `exported run bundle · ${merged.length} questions with results (no API keys)`);
 });
 // Several bundles (e.g. one per day) can be selected at once; they are merged into one result
 // set. A question that appears twice keeps the later bundle's result.
@@ -1765,11 +1890,9 @@ $("bundle-file").addEventListener("change", async (e) => {
       }
       for (const q of b.questions || []) if (!questions.includes(q)) questions.push(q);
       manifest = b.manifest || manifest;
-      if (Array.isArray(b.questionSet) && b.questionSet.length) state.questionSet = b.questionSet;
       if (b.userRatings) ratings = { ...ratings, ...b.userRatings };      // keyed by question + chatbot
     }
     state.results = merged;
-    state.priorResults = [];
     state.runMeta = manifest;
     state.questions = questions;
     state.userRatings = { ...state.userRatings, ...ratings };
@@ -1777,7 +1900,7 @@ $("bundle-file").addEventListener("change", async (e) => {
     state.results.forEach((r, i) => { if (r) renderResultRow(i, r); });
     ["btn-export", "btn-infographic", "btn-rejudge", "btn-rerun-transient", "btn-export-questions", "btn-export-bundle", "btn-blind-judge"].forEach(id => $(id)?.classList.remove("hidden"));
     $("rerun-refused-wrap")?.classList.remove("hidden");
-    log("ok", `imported ${files.length} bundle${files.length > 1 ? "s" : ""} · ${state.results.length} questions with results${state.questionSet ? ` · question set of ${state.questionSet.length} included, start the next run without a file` : ""}`);
+    log("ok", `imported ${files.length} bundle${files.length > 1 ? "s" : ""} · ${state.results.length} questions with results · to ask more questions, load a status file under B`);
   } catch (err) { log("err", "bundle import failed: " + err.message); }
   e.target.value = "";
 });
@@ -1812,7 +1935,7 @@ $("question-file")?.addEventListener("change", async (e) => {
     state.questionSet = parseQuestionFile(await f.text());
     state.questionSetName = f.name.replace(/\.[^.]+$/, "");
     const withRef = state.questionSet.filter(q => q.reference).length;
-    log("ok", `question set loaded: ${state.questionSet.length} questions${withRef ? `, ${withRef} with reference answers` : ""} · goes into the next bundle export`);
+    log("ok", `question set loaded: ${state.questionSet.length} questions${withRef ? `, ${withRef} with reference answers` : ""}`);
     if (!state.pendingStatus) setAutoCount(state.questionSet.length);   // with a status, resumeSummary sets it
     $("btn-export-bundle")?.classList.remove("hidden");
   } catch (err) { log("err", `question file unreadable: ${err.message}`); }
@@ -1826,8 +1949,7 @@ $("btn-start").addEventListener("click", async () => {
 
   const fileInput = $("question-file");
   let customQuestions = null, sessionQuestions = 0;
-  // The question set comes from the selected file, or else from the imported bundle, which
-  // carries the whole set — so day 2 needs only the bundle.
+  // The question set comes from the selected file; without one, questions are generated from news.
   let fullSet = null;
   if (fileInput && fileInput.files.length > 0) {
     const file = fileInput.files[0];
@@ -1843,9 +1965,6 @@ $("btn-start").addEventListener("click", async () => {
       log("err", `Failed to read custom questions file: ${err.message}`);
       return;
     }
-  } else if (state.questionSet?.length) {
-    fullSet = state.questionSet;
-    log("info", "question set taken from the imported bundle");
   }
   if (fullSet) {
     if (fullSet.length === 0) { log("err", "Uploaded file contains no valid questions."); return; }
@@ -1857,14 +1976,10 @@ $("btn-start").addEventListener("click", async () => {
     customQuestions = fullSet;
     sessionQuestions = Math.max(1, parseInt($("count")?.value) || 10);
     if (sessionQuestions < fullSet.length) log("info", `this session asks ${sessionQuestions} of ${fullSet.length} questions · press "⇣ save status" afterwards and continue next time under "B · continue a run"`);
-    state.priorResults = [];
-  } else {
-    state.priorResults = [];
   }
 
   const config = {
-    geminiKey: $("gemini-key")?.value?.trim() || "",
-    claudeKey: $("claude-key")?.value?.trim() || "",
+    ...judgeSetup(),
     source: $("source")?.value || "",
     count: parseInt($("count")?.value) || 10,
     maxWaitMs: (parseInt($("max-wait")?.value) || 300) * 1000,
@@ -1880,8 +1995,8 @@ $("btn-start").addEventListener("click", async () => {
     systemMessage: $('system-message')?.value?.trim() || "",
     questionSetName: customQuestions?.length ? (state.questionSetName || "question file") : null,
   };
-  if (!config.geminiKey) { log("err", "Gemini API key missing"); return; }
-  if (!config.claudeKey) { log("err", "Anthropic API key missing"); return; }
+  if (!customQuestions?.length && !config.geminiKey) { log("err", "Gemini API key missing (it writes the questions from the news headlines)"); return; }
+  if (!panelReady(config)) return;
 
   if (!(await okToReplaceRun(null))) return;
 
@@ -1893,6 +2008,11 @@ $("btn-start").addEventListener("click", async () => {
   $("btn-export").classList.add("hidden");
   $("btn-infographic").classList.add("hidden");
   setStatus("running", "running");
+  // v1.5.3: what the chatbots will really get, next to what the pre-flight says
+  const pfRun = $("pf-run")?.value || "", pfCi = $("pf-ci")?.value?.trim() || "";
+  if (config.systemMessage) log("warn", `control sentence ON: every question starts with „${config.systemMessage}“ (field "Chatbot System Message" in 01)`);
+  else log("info", "no control sentence: the questions go to the chatbots unchanged");
+  if (!config.systemMessage && (pfRun === "sysprompt" || pfCi)) log("warn", `pre-flight still says ${pfRun === "sysprompt" ? "\"Lauf 3 · Default + Systemprompt\"" : ""}${pfCi ? ` with custom instructions „${pfCi}“` : ""} · that is only a label for the exports, nothing is sent · set the pre-flight run to Default and empty the custom-instructions field, or the infographic will claim the sentence was used`);
   log("info", `starting · ${customQuestions?.length ? `${Math.min(sessionQuestions, customQuestions.length)} of ${customQuestions.length}` : config.count} questions · source=${customQuestions?.length ? "question file" : config.source}`);
 
   // open port
@@ -1928,7 +2048,7 @@ function handleBgMessage(msg) {
         state.results.forEach((r, i) => { if (r) renderResultRow(i, r); });
       }
       if (msg.payload.rejudged) { state.running = false; $("btn-start").disabled = false; $("btn-rejudge").disabled = false; }
-      if (msg.payload.rejudged && state.rejudgeStatus) patchStatusWithRejudge(state.rejudgeStatus);
+      if (msg.payload.rejudged && state.rejudgeStatus) patchStatusWithRejudge(state.rejudgeStatus).catch(e => log("err", `saving the re-judged status failed: ${e.message}`));
       if (msg.payload.runMeta) state.runMeta = msg.payload.runMeta;
       log("ok", "all done");
       setStatus("done", "done");
@@ -1937,7 +2057,7 @@ function handleBgMessage(msg) {
       $("btn-export-questions").classList.remove("hidden");
       $("btn-export-bundle").classList.remove("hidden");
       $("btn-blind-judge").classList.remove("hidden");
-      $("btn-rejudge").classList.remove("hidden");
+      $("btn-rejudge").classList.remove("hidden"); $("rejudge-missing-wrap")?.classList.remove("hidden");
       $("btn-rerun-transient").classList.remove("hidden");
       $("rerun-refused-wrap").classList.remove("hidden");
       break;
@@ -1950,7 +2070,7 @@ function handleBgMessage(msg) {
       $("btn-export-questions").classList.remove("hidden");
       $("btn-export-bundle").classList.remove("hidden");
       $("btn-blind-judge").classList.remove("hidden");
-      $("btn-rejudge").classList.remove("hidden");
+      $("btn-rejudge").classList.remove("hidden"); $("rejudge-missing-wrap")?.classList.remove("hidden");
       $("btn-rerun-transient").classList.remove("hidden");
       $("rerun-refused-wrap").classList.remove("hidden");
       break;
@@ -1966,6 +2086,18 @@ function handleBgMessage(msg) {
   }
 }
 
+// At least one judge must be able to run. Logs what the panel is.
+function panelReady(js) {
+  const ids = activeJudges(js);
+  if (!ids.length) { log("err", "no judge can run: enter an API key in 01 and check at least one judge"); return false; }
+  if (js.judges.openrouter.length && !js.openrouterKey) log("warn", "OpenRouter judges are listed but the OpenRouter key is empty · they are skipped");
+  const neutral = M.neutralJudges(ids);
+  log(neutral.length ? "info" : "warn", neutral.length
+    ? `judges: ${ids.join(", ")} · score panel = ${neutral.join(", ")} (neutral, the same for every chatbot)`
+    : `judges: ${ids.join(", ")} · no neutral judge, so every chatbot is scored by a different jury (cross-family rule)`);
+  return true;
+}
+
 // ===== re-judge mode =====
 $("btn-rejudge").addEventListener("click", async () => {
   if (state.running) return;
@@ -1974,12 +2106,13 @@ $("btn-rejudge").addEventListener("click", async () => {
 
   await saveKeys();
   const config = {
-    geminiKey: $("gemini-key")?.value?.trim() || "",
-    claudeKey: $("claude-key")?.value?.trim() || "",
+    ...judgeSetup(),
     judgePrompt: $("judge-prompt")?.value?.trim() || DEFAULT_JUDGE_PROMPT,
+    onlyMissing: $("rejudge-only-missing")?.checked !== false,   // v1.5.5
+    // the control sentence of the run is cut from the question before a judge sees it
+    systemMessage: state.runMeta?.systemMessage ?? state.runMeta?.prompts?.system ?? state.pendingStatus?.run?.config?.systemMessage ?? "",
   };
-  if (!config.geminiKey) { log("err", "Gemini API key missing"); return; }
-  if (!config.claudeKey) { log("err", "Anthropic API key missing"); return; }
+  if (!panelReady(config)) return;
 
   state.running = true;
   $("btn-start").disabled = true;
@@ -1987,7 +2120,7 @@ $("btn-rejudge").addEventListener("click", async () => {
   setStatus("re-judging", "running");
   state.rejudgeStatus = state.pendingStatus || null;   // re-judging a loaded status file → patch it afterwards
   const answered = validResults.reduce((n, r) => n + r.answers.filter(a => statusOf(a) === "answered").length, 0);
-  log("info", `re-judging ${answered} answers in ${validResults.length} questions with the current judge prompt (2 judge calls each)${state.rejudgeStatus ? ` · from the status file ${state.pendingStatusName}` : ""}`);
+  log("info", `re-judging ${answered} answers in ${validResults.length} questions ${config.onlyMissing ? "· only judges with a missing or failed verdict are asked " : ""}with the current judge prompt (up to ${activeJudges(config).length} judge call${activeJudges(config).length === 1 ? "" : "s"} each: ${activeJudges(config).join(", ")})${state.rejudgeStatus ? ` · from the status file ${state.pendingStatusName}` : ""}`);
 
   const port = chrome.runtime.connect({ name: "dashboard" });
   state.port = port;
@@ -2005,7 +2138,7 @@ $("btn-export-status").addEventListener("click", async () => {
   const snap = await chrome.runtime.sendMessage({ type: "EXPORT_STATE" });
   if (!snap || snap.error) { log("err", "status export failed: " + (snap?.error || "no response")); return; }
   const p = snap.progress;
-  dlFile(await exportName("status", "json", snap.run?.config?.productConfig), JSON.stringify(snap, null, 2), "application/json");
+  dlFile(await exportName("status", "json", snap.run?.config?.productConfig, snap.run?.started), JSON.stringify(snap, null, 2), "application/json");
   log("ok", `exported status · ${p.phase}/${p.state} · ${p.questions} questions · ${p.asked}/${p.cells} asked · ${p.judged} judged (no API keys)`);
 });
 // Continue a run in two steps: ① load shows what the status holds, ② continue starts it.
@@ -2040,6 +2173,9 @@ function resumeSummary() {
     `Status ${snap.run.runId} · saved ${snap.exportedAt ? new Date(snap.exportedAt).toLocaleString() : "?"} · v${snap.extVersion || "?"}\n` +
     `${qs.length} questions in the status${extra ? ` + ${extra} new from the question file = ${qs.length + extra}` : ""}\n` +
     `answers: ${Object.entries(counts).map(([k, v]) => `${v} ${k}`).join(", ") || "none"} (answered per bot: ${byBot})\n` +
+    // v1.5.3: a status of run 3 carries its control sentence; continue keeps it for every
+    // question it asks, also for questions added from a question file. Say so up front.
+    (snap.run?.config?.systemMessage ? `⚠ this run puts a control sentence in front of every question: „${snap.run.config.systemMessage}“ · continue keeps it · for a run without it start a new run under A\n` : "") +
     (totalOpen ? `continue asks the next ${Math.min(n, totalOpen)} of ${totalOpen} open questions${retry && (counts.error || counts.empty) ? " (error/empty answers count as open)" : ""}` : "nothing open — continue only re-judges missing judgements");
   $("resume-summary").classList.remove("hidden");
 }
@@ -2048,7 +2184,7 @@ function resumeSummary() {
 // work without continuing the run. Same assembly as the service worker's assembleResults.
 // Write re-judged scores back into the loaded status file: the judge map of the snapshot is
 // updated (so ② continue keeps them) and the file is downloaded again as "-rejudged".
-function patchStatusWithRejudge(snap) {
+async function patchStatusWithRejudge(snap) {
   const judgeMap = snap.judgeMap || (snap.judgeMap = {});
   let n = 0;
   state.results.forEach((r, qi) => {
@@ -2056,13 +2192,13 @@ function patchStatusWithRejudge(snap) {
     for (const a of r.answers) {
       if (statusOf(a) !== "answered" || !a.scores) continue;
       const key = `${qi}:${a.chatbot}:${a.rep || 0}`;
-      judgeMap[key] = { ...(judgeMap[key] || {}), gemini: a.scores.gemini, claude: a.scores.claude };
+      judgeMap[key] = { ...(judgeMap[key] || {}), ...a.scores };
       n++;
     }
   });
   snap.rejudgedAt = new Date().toISOString();
   snap.rejudgedWith = { extVersion: EXT_VERSION };
-  const name = (state.pendingStatusName || "chatbot-bench-status.json").replace(/(-rejudged)?\.json$/i, "") + "-rejudged.json";
+  const name = await exportName("status-rejudged", "json", snap.run?.config?.productConfig, snap.run?.started);
   dlFile(name, JSON.stringify(snap, null, 2), "application/json");
   state.rejudgeStatus = null;
   log("ok", `status file updated with ${n} new judgements · downloaded as ${name} · ② continue uses the new scores too`);
@@ -2075,8 +2211,8 @@ function showStatusResults(snap) {
     const answers = [];
     for (const cb of CHATBOTS) for (let rep = 0; rep < reps; rep++) {
       const key = `${qi}:${cb}:${rep}`, ar = askMap[key]; if (!ar) continue;
-      const sc = judgeMap[key] || { gemini: null, claude: null };
-      answers.push({ ...ar, scores: { gemini: sc.gemini, claude: sc.claude }, errored: sc.errored });
+      const sc = judgeMap[key] || {};
+      answers.push({ ...ar, scores: M.verdictsOf(sc), errored: sc.errored });
     }
     return answers.length ? { question: q.question, reference: q.reference, name: q.name, article: q.article, answers } : null;
   });
@@ -2087,7 +2223,8 @@ function showStatusResults(snap) {
   state.runMeta = {
     runId: run.runId, methodsVersion: run.methodsVersion || null, extVersion: snap.extVersion || null,
     questionSetSha256: run.questionSetSha256 || null, reps, source: run.config?.source || null,
-    msgsPerHour: run.config?.msgsPerHour || 0, judgeConflictPolicy: "cross-family-clean+raw",
+    msgsPerHour: run.config?.msgsPerHour || 0, judgeConflictPolicy: "neutral-panel>cross-family",
+    systemMessage: run.config?.systemMessage || null,
     productConfig: run.config?.productConfig || null, questionSetName: run.config?.questionSetName || null,
     started: run.started || null, finished: run.finished || null,
   };
@@ -2095,7 +2232,7 @@ function showStatusResults(snap) {
   state.results.forEach((r, i) => { if (r) renderResultRow(i, r); });
   // re-run transient acts on the service worker's run, which is not this file until ② continue.
   // re-judge works on the file directly: the new scores are written back into it (download + ② continue).
-  ["btn-export", "btn-infographic", "btn-export-questions", "btn-export-bundle", "btn-blind-judge", "btn-rejudge"].forEach(id => $(id)?.classList.remove("hidden"));
+  ["btn-export", "btn-infographic", "btn-export-questions", "btn-export-bundle", "btn-blind-judge", "btn-rejudge", "rejudge-missing-wrap"].forEach(id => $(id)?.classList.remove("hidden"));
   log("ok", `status shows ${results.filter(Boolean).length} questions with answers · exports and infographic work now, ② continue runs the open cells`);
 }
 $("status-file").addEventListener("change", async (e) => {
@@ -2120,8 +2257,8 @@ $("btn-resume").addEventListener("click", async () => {
   if (!CHATBOTS.some(cb => state.productConfig[cb]?.enabled !== false)) { log("err", "no chatbot checked in 02b pre-flight"); return; }
   if (state.running) { log("err", "stop the current run before continuing another"); return; }
   await saveKeys();
-  const keys = { geminiKey: $("gemini-key")?.value?.trim() || "", claudeKey: $("claude-key")?.value?.trim() || "" };
-  if (!keys.geminiKey || !keys.claudeKey) { log("err", "enter both API keys before continuing a run"); return; }
+  const keys = judgeSetup();   // keys + the judge panel as set in 01 now (it replaces the panel saved in the status)
+  if (!panelReady(keys)) return;
   if (!(await okToReplaceRun(snap.run?.runId))) return;
   const retryTransient = $("status-retry-transient")?.checked !== false;
   const sessionQuestions = Math.max(1, parseInt($("count")?.value) || 10);
@@ -2134,6 +2271,7 @@ $("btn-resume").addEventListener("click", async () => {
   $("btn-resume").disabled = true;
   setStatus("running", "running");
   log("info", `continuing run ${snap.run.runId} (${state.pendingStatusName}) · next ${sessionQuestions} open questions`);
+  if (snap.run?.config?.systemMessage) log("warn", `this run puts „${snap.run.config.systemMessage}“ in front of every question (saved in the status) · for a run without it start a new run under A`);
   const port = chrome.runtime.connect({ name: "dashboard" });
   state.port = port;
   port.onMessage.addListener(msg => handleBgMessage(msg));

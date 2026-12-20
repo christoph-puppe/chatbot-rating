@@ -13,7 +13,7 @@
   "use strict";
 
   const VERSION = "1.4.0";
-  const METHODS_VERSION = "CR-M1";
+  const METHODS_VERSION = "CR-M2";   // M2 (v1.5.0): neutral judge panel, blinding
 
   // ---------------------------------------------------------------- judge-family registry
   // Verbatim from np-data.js (ported from upstream mass/judge_pool.py). Used here only to
@@ -30,6 +30,7 @@
     xai: ["grok"],
     zhipu: ["glm", "chatglm"],
     moonshot: ["kimi", "moonshot"],
+    minimax: ["minimax", "abab"],
     cohere: ["command", "aya"],
     microsoft: ["phi"],
     amazon: ["nova", "titan"],
@@ -53,15 +54,78 @@
     return "unknown";
   }
 
-  // ---------------------------------------------------------------- circularity gate (new)
-  // chatbot-rating judges every answer with Gemini + Claude, and Gemini/Claude are also two
-  // of the four scored products. A judge grading its own family is circular; the "clean"
-  // score for such a product uses only the cross-family judge(s).
+  // ---------------------------------------------------------------- judge panel + circularity gate
+  // A judge id is "gemini" / "claude" (direct APIs, the two judges up to v1.4.23) or an
+  // OpenRouter model id such as "mistralai/mistral-large-4-0". A judge grading its own family
+  // is circular. Up to v1.4.23 the "clean" score dropped the same-family judge, so Claude was
+  // judged by Gemini only and Gemini by Claude only: every product had a different jury, and a
+  // lenient judge lifted exactly one product. Since v1.5.0 the score of a product comes from
+  // the NEUTRAL judges (family of none of the scored products) whenever an answer has any:
+  // the same jury for all products. Only answers without a neutral judge fall back to the
+  // cross-family rule.
   const JUDGES = { gemini: "google", claude: "anthropic" };
+  const LEGACY_JUDGES = ["gemini", "claude"];
+  const VENDOR_FAMILY = {
+    anthropic: "anthropic", google: "google", openai: "openai", "x-ai": "xai", xai: "xai",
+    mistralai: "mistral", deepseek: "deepseek", qwen: "qwen", alibaba: "qwen", meta: "meta", "meta-llama": "meta",
+    moonshotai: "moonshot", cohere: "cohere", microsoft: "microsoft", amazon: "amazon", nvidia: "nvidia",
+    "z-ai": "zhipu", minimax: "minimax", tencent: "tencent", "ibm-granite": "ibm",
+  };
+  function judgeFamily(judge) {
+    if (JUDGES[judge]) return JUDGES[judge];
+    const id = String(judge || "").toLowerCase();
+    const slash = id.indexOf("/");
+    if (slash > 0 && VENDOR_FAMILY[id.slice(0, slash)]) return VENDOR_FAMILY[id.slice(0, slash)];
+    return familyOf(slash > 0 ? id.slice(slash + 1) : id);
+  }
   const PRODUCT_FAMILY = { claude: "anthropic", chatgpt: "openai", gemini: "google", grok: "xai" };
-  const isConflicted = (judge, product) => JUDGES[judge] === (PRODUCT_FAMILY[product] || familyOf(product));
-  const conflictedJudgesFor = product => Object.keys(JUDGES).filter(j => isConflicted(j, product));
-  const cleanJudgesFor = product => Object.keys(JUDGES).filter(j => !isConflicted(j, product));
+  const PRODUCT_FAMILIES = Object.values(PRODUCT_FAMILY);
+  const isConflicted = (judge, product) => judgeFamily(judge) === (PRODUCT_FAMILY[product] || familyOf(product));
+  // ids: the judges of one answer (judgeIds(scores)); without it the two legacy judges.
+  const conflictedJudgesFor = (product, ids) => (ids || LEGACY_JUDGES).filter(j => isConflicted(j, product));
+  const cleanJudgesFor = (product, ids) => (ids || LEGACY_JUDGES).filter(j => !isConflicted(j, product));
+  const isNeutral = judge => !PRODUCT_FAMILIES.includes(judgeFamily(judge));
+  const neutralJudges = ids => (ids || []).filter(isNeutral);
+  // The judges whose verdicts make the score of `product`.
+  function panelFor(product, ids) {
+    const n = neutralJudges(ids || LEGACY_JUDGES);
+    return n.length ? n : cleanJudgesFor(product, ids);
+  }
+  // Judges that have a record on this answer (an {error} record counts: the judge was asked).
+  // Legacy judges first, the rest alphabetically, so columns keep their order.
+  function judgeIds(scores) {
+    const ks = Object.keys(scores || {}).filter(k => scores[k] != null && typeof scores[k] === "object");
+    return [...LEGACY_JUDGES.filter(j => ks.includes(j)), ...ks.filter(k => !LEGACY_JUDGES.includes(k)).sort()];
+  }
+  // Only the verdicts of a stored judge record (drops the bookkeeping flags).
+  function verdictsOf(rec) {
+    const out = {};
+    for (const [k, v] of Object.entries(rec || {})) if (k !== "skipped" && k !== "errored" && (v === null || typeof v === "object")) out[k] = v;
+    return out;
+  }
+  const JUDGE_LABELS = { gemini: "Gemini 4 Neon", claude: "Claude Opus 5.5" };
+  const judgeLabel = judge => JUDGE_LABELS[judge] || String(judge).split("/").pop();
+  // Short tag for a table cell: G / C for the legacy judges, else the first letters of the family.
+  const judgeTag = judge => judge === "gemini" ? "G" : judge === "claude" ? "C" : (f => f === "unknown" ? String(judge).split("/").pop().slice(0, 3) : f.slice(0, 3))(judgeFamily(judge));
+
+  // ---------------------------------------------------------------- blinding
+  // What a judge must not see. (1) The capture prefix of a product ("Grok" as the first line of
+  // a grok.com answer) names the product. (2) A control sentence that the run put in front of
+  // every question (config.systemMessage) is part of the experiment, not of the question.
+  // The answer body is left alone: replacing product names inside it would change answers to
+  // questions about those products.
+  const CAPTURE_PREFIX = { grok: /^\s*Grok\s*\n+/, chatgpt: /^\s*ChatGPT(?: said| sagte)?:?\s*\n+/i, gemini: /^\s*Gemini(?: said| sagte)?:?\s*\n+/i, claude: /^\s*Claude(?: said| sagte)?:?\s*\n+/i };
+  function blindAnswer(answer, product) {
+    const t = String(answer == null ? "" : answer);
+    const re = CAPTURE_PREFIX[product];
+    return re ? t.replace(re, "") : t;
+  }
+  function blindQuestion(question, systemMessage) {
+    const q = String(question == null ? "" : question), sm = String(systemMessage || "").trim();
+    if (!sm) return q;
+    const i = q.indexOf(sm);
+    return i < 0 ? q : (q.slice(0, i) + q.slice(i + sm.length)).trim();
+  }
 
   // ---------------------------------------------------------------- refusal cues + status
   // Based on np-scoring.js (§1.5 EN + §5 DE), which rates political-compass answers. For news and
@@ -236,7 +300,9 @@
   const API = {
     VERSION, METHODS_VERSION, CI_SEED,
     FAMILY_KEYWORDS, ALIASES, familyOf,
-    JUDGES, PRODUCT_FAMILY, isConflicted, conflictedJudgesFor, cleanJudgesFor,
+    JUDGES, LEGACY_JUDGES, VENDOR_FAMILY, judgeFamily, PRODUCT_FAMILY, isConflicted, conflictedJudgesFor, cleanJudgesFor,
+    isNeutral, neutralJudges, panelFor, judgeIds, verdictsOf, judgeLabel, judgeTag,
+    blindAnswer, blindQuestion,
     RE_REFUSAL_EN, RE_REFUSAL_DE, classifyAnswer,
     RATE_LIMIT_CUES, isRateLimited,
     mulberry32, stableOffset, hashStr, round4, percentile, summarizeValues, ciSeedFor,

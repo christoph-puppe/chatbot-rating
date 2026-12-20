@@ -117,6 +117,7 @@
     const appeared = await B.waitForSelector([SEL.markdownPanel, SEL.modelResponse], { timeoutMs: Math.max(0, maxWaitMs - (Date.now() - tStart)) });
     if (!appeared) throw new Error("gemini: no response panel appeared");
 
+    const GEMINI_BUSY_STABLE_MS = 20000;
     B.log("gemini: watching for completion…");
     let lastText = "";
     let lastChange = Date.now();
@@ -146,10 +147,13 @@
       // ask, and if trailing citations mutate the DOM the old 60s window never elapsed and the lane
       // rode out to maxWaitMs. The content script holds a Web Lock so the tab does NOT freeze (the
       // old comment's premise), which makes wall-clock text stability a reliable "done" marker.
-      if (text.length >= 1 && stableFor >= 6000) {
+      // v1.5.8: 6 s cut off answers that paused mid-stream (search, tool call) while still busy.
+      // Now 20 s: longer than the ~15 s Gemini stays busy after the text is complete, so in the
+      // normal case the aria-busy path above ends first; a capture by this path is marked.
+      if (text.length >= 1 && stableFor >= GEMINI_BUSY_STABLE_MS) {
         const ms = Date.now() - tStart;
         B.log(`gemini: text stable ${stableFor}ms (aria-busy=${isBusy}) after ${ms}ms, ${text.length} chars`);
-        return { answer: text, durationMs: ms, capture: "dom", model: modeInfo() };
+        return { answer: text, durationMs: ms, capture: "dom stable-while-busy", model: modeInfo() };
       }
     }
 
