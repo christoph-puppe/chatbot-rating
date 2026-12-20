@@ -210,3 +210,20 @@ test("OpenRouter gate: an in-flight 402 halves the parallel calls, all verdicts 
   assert.ok(logs.some(m => /parallel OpenRouter calls \d+ → \d+/.test(m)), "slow-down is logged");
   assert.ok(peakAfter <= peak && peak > 8);
 });
+
+test("limit log: no invented entries on an empty install, old seeded entries are removed", async () => {
+  const src = readFileSync(new URL("../chatbot-benchmark/background.js", import.meta.url), "utf8").replace(/^import .*$/m, "");
+  const run = async initial => {
+    const store = initial ? { cb_limit_log: initial } : {};
+    const ev = { addListener() {} };
+    const chrome = { storage: { local: { get: async k => Object.fromEntries([].concat(k).filter(x => x in store).map(x => [x, store[x]])), set: async o => Object.assign(store, o), remove: async () => {} } },
+      runtime: { getManifest: () => ({ version: "t" }), onConnect: ev, onInstalled: ev, onStartup: ev, onMessage: ev }, alarms: { onAlarm: ev, get: () => new Promise(() => {}), create() {} }, action: { onClicked: ev }, tabs: { onRemoved: ev, onUpdated: ev } };
+    const bg = new Function("chrome", "fetch", "setInterval", `${src}\n;return { seedLimitLog, K_LIMIT_LOG };`)(chrome, async () => { throw new Error("x"); }, () => 0);
+    await bg.seedLimitLog();
+    return store[bg.K_LIMIT_LOG];
+  };
+  assert.ok(!(await run(null))?.length);
+  const real = { bot: "grok", tier: "free", hitAt: "2026-12-19T22:56:00Z", notice: "Free tier limit reached" };
+  const seeded = { bot: "claude", tier: "free", derived: true, hitAt: "2026-12-19T13:40:00Z", notice: "You are out of free messages until 6:40 PM" };
+  assert.deepEqual(await run([seeded, real]), [real]);
+});

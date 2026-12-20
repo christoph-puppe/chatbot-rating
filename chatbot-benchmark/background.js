@@ -104,14 +104,13 @@ async function seedLimitLog() {
       fixed.push(x);
     }
     if (JSON.stringify(fixed) !== JSON.stringify(have)) await lset(K_LIMIT_LOG, fixed);
-    return;
   }
-  await lset(K_LIMIT_LOG, [
-    { bot: "claude", tier: "free", partial: true, derived: true, hitAt: "2026-12-19T13:40:00Z", answers: 40, since: "2026-12-19T13:05:40Z",
-      resetsAt: "2026-12-19T17:40:00Z", notice: "You are out of free messages until 6:40 PM" },
-    { bot: "grok", tier: "paid", partial: true, derived: true, hitAt: "2026-12-19T15:15:00Z", answers: 51, since: "2026-12-19T13:05:46Z",
-      resetsAt: "2026-12-25T15:48:00Z", notice: "You've used all your credits · Resets Fri, Dec 25 at 4:48 PM" },
-  ]);
+  // v1.5.8: no longer seeds an empty log with the two hits of 2026-12-19 (Claude free, Grok paid).
+  // Every new install showed them as its own measurements in the infographic. A log written by
+  // that seed is removed once: its entries are all marked derived and carry those two times.
+  const seeded = e => e.derived && (e.hitAt === "2026-12-19T13:40:00Z" || e.hitAt === "2026-12-19T15:15:00Z");
+  const now = (await lget(K_LIMIT_LOG)) || [];
+  if (now.some(seeded)) await lset(K_LIMIT_LOG, now.filter(e => !seeded(e)));
 }
 chrome.runtime.onStartup.addListener(() => { ensureAlarm(); resumeIfNeeded(); });
 chrome.alarms.onAlarm.addListener(a => { if (a.name === "cb-tick") resumeIfNeeded(); });

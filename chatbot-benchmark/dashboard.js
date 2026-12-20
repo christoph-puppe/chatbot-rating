@@ -1865,17 +1865,13 @@ $("btn-export-questions").addEventListener("click", async () => {
   log("ok", `exported ${qs.length} questions (re-runnable via the Custom Questions file input)`);
 });
 $("btn-export-bundle").addEventListener("click", async () => {
-  // Cumulative: results imported before this run come first, this run's results replace
-  // any with the same question. The whole question set rides along for the next day.
-  const merged = [], seen = new Map();
-  for (const r of [...(state.priorResults || []), ...(state.results || [])]) {
-    if (!r) continue;
-    if (seen.has(r.question)) merged[seen.get(r.question)] = r;
-    else { seen.set(r.question, merged.length); merged.push(r); }
-  }
-  const bundle = { manifest: buildRunManifest(), questions: state.questions, questionSet: state.questionSet || null, results: merged, userRatings: state.userRatings };
+  // v1.5.8: the bundle holds the results on screen, for viewing, compare and the blind judge.
+  // The old "day 2 from a bundle" path (cumulative priorResults, question set taken from the
+  // bundle) is gone: it never filled priorResults; status file + "B · continue" replaced it.
+  const merged = (state.results || []).filter(Boolean);
+  const bundle = { manifest: buildRunManifest(), questions: state.questions, results: merged, userRatings: state.userRatings };
   dlFile(await exportName("bundle", "json", bundle.manifest.productConfig), JSON.stringify(bundle, null, 2), "application/json");
-  log("ok", `exported run bundle · ${merged.length} questions with results${state.questionSet ? ` of ${state.questionSet.length} in the set` : ""} (no API keys)`);
+  log("ok", `exported run bundle · ${merged.length} questions with results (no API keys)`);
 });
 // Several bundles (e.g. one per day) can be selected at once; they are merged into one result
 // set. A question that appears twice keeps the later bundle's result.
@@ -1894,11 +1890,9 @@ $("bundle-file").addEventListener("change", async (e) => {
       }
       for (const q of b.questions || []) if (!questions.includes(q)) questions.push(q);
       manifest = b.manifest || manifest;
-      if (Array.isArray(b.questionSet) && b.questionSet.length) state.questionSet = b.questionSet;
       if (b.userRatings) ratings = { ...ratings, ...b.userRatings };      // keyed by question + chatbot
     }
     state.results = merged;
-    state.priorResults = [];
     state.runMeta = manifest;
     state.questions = questions;
     state.userRatings = { ...state.userRatings, ...ratings };
@@ -1906,7 +1900,7 @@ $("bundle-file").addEventListener("change", async (e) => {
     state.results.forEach((r, i) => { if (r) renderResultRow(i, r); });
     ["btn-export", "btn-infographic", "btn-rejudge", "btn-rerun-transient", "btn-export-questions", "btn-export-bundle", "btn-blind-judge"].forEach(id => $(id)?.classList.remove("hidden"));
     $("rerun-refused-wrap")?.classList.remove("hidden");
-    log("ok", `imported ${files.length} bundle${files.length > 1 ? "s" : ""} · ${state.results.length} questions with results${state.questionSet ? ` · question set of ${state.questionSet.length} included, start the next run without a file` : ""}`);
+    log("ok", `imported ${files.length} bundle${files.length > 1 ? "s" : ""} · ${state.results.length} questions with results · to ask more questions, load a status file under B`);
   } catch (err) { log("err", "bundle import failed: " + err.message); }
   e.target.value = "";
 });
@@ -1941,7 +1935,7 @@ $("question-file")?.addEventListener("change", async (e) => {
     state.questionSet = parseQuestionFile(await f.text());
     state.questionSetName = f.name.replace(/\.[^.]+$/, "");
     const withRef = state.questionSet.filter(q => q.reference).length;
-    log("ok", `question set loaded: ${state.questionSet.length} questions${withRef ? `, ${withRef} with reference answers` : ""} · goes into the next bundle export`);
+    log("ok", `question set loaded: ${state.questionSet.length} questions${withRef ? `, ${withRef} with reference answers` : ""}`);
     if (!state.pendingStatus) setAutoCount(state.questionSet.length);   // with a status, resumeSummary sets it
     $("btn-export-bundle")?.classList.remove("hidden");
   } catch (err) { log("err", `question file unreadable: ${err.message}`); }
@@ -1955,8 +1949,7 @@ $("btn-start").addEventListener("click", async () => {
 
   const fileInput = $("question-file");
   let customQuestions = null, sessionQuestions = 0;
-  // The question set comes from the selected file, or else from the imported bundle, which
-  // carries the whole set — so day 2 needs only the bundle.
+  // The question set comes from the selected file; without one, questions are generated from news.
   let fullSet = null;
   if (fileInput && fileInput.files.length > 0) {
     const file = fileInput.files[0];
@@ -1972,9 +1965,6 @@ $("btn-start").addEventListener("click", async () => {
       log("err", `Failed to read custom questions file: ${err.message}`);
       return;
     }
-  } else if (state.questionSet?.length) {
-    fullSet = state.questionSet;
-    log("info", "question set taken from the imported bundle");
   }
   if (fullSet) {
     if (fullSet.length === 0) { log("err", "Uploaded file contains no valid questions."); return; }
@@ -1986,9 +1976,6 @@ $("btn-start").addEventListener("click", async () => {
     customQuestions = fullSet;
     sessionQuestions = Math.max(1, parseInt($("count")?.value) || 10);
     if (sessionQuestions < fullSet.length) log("info", `this session asks ${sessionQuestions} of ${fullSet.length} questions · press "⇣ save status" afterwards and continue next time under "B · continue a run"`);
-    state.priorResults = [];
-  } else {
-    state.priorResults = [];
   }
 
   const config = {

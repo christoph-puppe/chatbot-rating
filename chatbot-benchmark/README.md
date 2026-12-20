@@ -205,6 +205,8 @@ Chrome aggressively throttles background tabs (timers, animations, DOM updates).
 
 ## Version
 
+**v1.5.8** — Three code-review findings fixed. (1) An empty limit log is no longer seeded with the two limit hits of 2026-12-19; a log written by that seed is cleaned once, so the infographic shows only limits this install measured. (2) The old day-2 bundle path is gone (it never filled the cumulative results); a bundle is now the results on screen, for viewing, compare and the blind judge, and multi-day runs go through the status file and *B · continue*. (3) Gemini: an answer still marked busy counts as finished only after 20 s without new text (was 6 s, which cut answers that paused mid-stream); such captures are marked `dom stable-while-busy`.
+
 **v1.5.7** — Short export names: `chatbot-bench-<run>-<date>-<kind>`, e.g. `chatbot-bench-max-2026-12-19-status.json`, `…-status-rejudged.json`, `…-infographic.html`, `…-results.csv`. Run is default / max / kontrollsatz (or `lauf` when the pre-flight names none), the date is the day of the run's first question. Bots, plans, models and judges stay inside the file. Same name twice on one day: the time (HHMM) is appended.
 
 **v1.5.6** — OpenRouter calls go through an adaptive gate: at most 30 in parallel; an in-flight 402 halves the limit (logged as "parallel OpenRouter calls 30 → 15"), 20 successful calls in a row raise it by one again. The 402 itself is still waited out and asked again.
