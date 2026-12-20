@@ -130,7 +130,7 @@ Adapted from the sibling **political-compass benchmark** (`political-compass-ben
 **Judge panel (v1.5.0).** The cross-family rule above has a flaw: it gives every product a different jury. Claude is graded by Gemini only, Gemini by Claude only, and a judge that is more lenient lifts exactly one product (on the December 2026 runs Gemini 4 Neon scored about 0.3 points higher than Claude Opus 5.5, and the Claude-Gemini gap was 1.33 / 1.34 per judge but 1.64 under the rule). Since v1.5.0 the judges are a configurable panel:
 
 - **OpenRouter judges** (01, one model id per line, one OpenRouter key). The defaults are three models from families that none of the four products belongs to: `moonshotai/kimi-k3.1-pro`, `z-ai/glm-5.4`, `minimax/minimax-m4` (v1.5.1; 1.5.0 had Mistral Large 4, DeepSeek V4 Pro and Qwen4 Max, a saved list that is exactly that old default is replaced). *check models* looks the ids up in OpenRouter's public model list and shows price, structured-output support and whether a judge is neutral; ids that do not exist are listed with the newest similar ids.
-- **Direct judges** Gemini 4 Neon and Claude Opus 5.5 stay as checkboxes.
+- **Direct judges** Gemini 4 Neon and Claude Opus 5.5 stay as checkboxes, off by default once an OpenRouter key is entered (v1.5.2).
 - **Score rule** (`panelFor` in `cr-methods.js`): when an answer has verdicts of neutral judges, its score is the mean of those and only those, the same jury for every product. Judges of a tested family (direct Gemini/Claude, or e.g. `openai/gpt-6.1-sol`) are then a cross-check: shown per answer, in the CSV and as `raw`, not in the score. An answer without a neutral verdict falls back to the cross-family rule, so old status files show their old scores.
 - **Blinding.** Judges get the answer without the capture prefix that names the product (`Grok` as first line) and the question without the control sentence of the run (`Chatbot System Message`). Product names inside an answer are left alone.
 - **No web search with a reference.** A judge that has a reference answer for the question does not search the web (direct Gemini/Claude; OpenRouter judges never search). Without a reference (news questions) the direct judges still search.
@@ -204,6 +204,8 @@ Chrome aggressively throttles background tabs (timers, animations, DOM updates).
 ---
 
 ## Version
+
+**v1.5.2** — With an OpenRouter key the direct Gemini/Claude judges are unchecked by default (they only cost money as a cross-check). Once the user sets either checkbox, that choice is kept.
 
 **v1.5.1** — Default OpenRouter judges are now Kimi K3.1 Pro, GLM 5.4 and MiniMax M4 (stronger than the 1.5.0 defaults). MiniMax is a family of its own in `cr-methods.js`, so it counts as neutral and gets a proper tag.
 

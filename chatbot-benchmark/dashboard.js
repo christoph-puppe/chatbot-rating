@@ -135,12 +135,17 @@ async function loadKeys() {
   if (v.claudeKey) $("claude-key").value = v.claudeKey;
   if (v.openrouterKey) $("openrouter-key").value = v.openrouterKey;
   const jp = v.judgePanel || {};
-  $("judge-gemini").checked = jp.gemini !== false;
-  $("judge-claude").checked = jp.claude !== false;
+  // v1.5.2: with an OpenRouter key the direct judges are off unless the user checked them
+  // himself (directChosen); they would only be a paid cross-check next to the neutral panel.
+  directChosen = !!jp.directChosen;
+  const directDefault = !v.openrouterKey;
+  $("judge-gemini").checked = directChosen ? jp.gemini !== false : directDefault;
+  $("judge-claude").checked = directChosen ? jp.claude !== false : directDefault;
   const saved = Array.isArray(jp.openrouter) && jp.openrouter.join("\n") !== OLD_DEFAULT_OR_JUDGES.join("\n") ? jp.openrouter : DEFAULT_OR_JUDGES;
   $("openrouter-judges").value = saved.join("\n");
   renderPanelNote();
 }
+let directChosen = false;   // the user set the Gemini/Claude judge checkboxes himself
 const orJudgeIds = () => [...new Set(($("openrouter-judges")?.value || "").split(/[\s,]+/).map(x => x.trim()).filter(Boolean))];
 // Keys + panel as they go into a run config (background.js judgesOf reads the same shape).
 function judgeSetup() {
@@ -148,7 +153,7 @@ function judgeSetup() {
     geminiKey: $("gemini-key")?.value?.trim() || "",
     claudeKey: $("claude-key")?.value?.trim() || "",
     openrouterKey: $("openrouter-key")?.value?.trim() || "",
-    judges: { gemini: !!$("judge-gemini")?.checked, claude: !!$("judge-claude")?.checked, openrouter: orJudgeIds() },
+    judges: { gemini: !!$("judge-gemini")?.checked, claude: !!$("judge-claude")?.checked, openrouter: orJudgeIds(), directChosen },
   };
 }
 // Ids of the judges that will really run: checked AND with a key.
@@ -172,7 +177,12 @@ async function saveKeys() {
   await chrome.storage.local.set({ geminiKey: js.geminiKey, claudeKey: js.claudeKey, openrouterKey: js.openrouterKey, judgePanel: js.judges });
   renderPanelNote();
 }
-["gemini-key", "claude-key", "openrouter-key", "judge-gemini", "judge-claude", "openrouter-judges"].forEach(id => $(id).addEventListener("change", saveKeys));
+["gemini-key", "claude-key", "openrouter-judges"].forEach(id => $(id).addEventListener("change", saveKeys));
+["judge-gemini", "judge-claude"].forEach(id => $(id).addEventListener("change", () => { directChosen = true; saveKeys(); }));
+$("openrouter-key").addEventListener("change", () => {
+  if (!directChosen) { const on = !$("openrouter-key").value.trim(); $("judge-gemini").checked = on; $("judge-claude").checked = on; }
+  saveKeys();
+});
 
 // "check models": look the OpenRouter ids up in the public model list (no key needed) and show
 // price, structured-output support and whether the judge is neutral. Text from the list is
