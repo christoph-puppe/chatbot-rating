@@ -205,6 +205,8 @@ Chrome aggressively throttles background tabs (timers, animations, DOM updates).
 
 ## Version
 
+**v1.5.6** — OpenRouter calls go through an adaptive gate: at most 30 in parallel; an in-flight 402 halves the limit (logged as "parallel OpenRouter calls 30 → 15"), 20 successful calls in a row raise it by one again. The 402 itself is still waited out and asked again.
+
 **v1.5.5** — Missing judge verdicts. Re-judge has a checkbox *only missing / failed* (default on): it asks only judges whose verdict on an answer is missing or an error, so a re-judge that partly failed is completed without paying the rest again. Continue also re-asks stored errors. OpenRouter calls carry `max_tokens` 16000: without it OpenRouter reserves credit for the full output limit of every request in flight and answers 402 "would exceed your available credits given your current in-flight requests" on a funded key (run 2 re-judge: 94 of 801 calls). Such a 402 is now waited out (15 s up to 2 min) instead of being stored as an error.
 
 **v1.5.4** — Fix: choosing "run ?" in the pre-flight left the run-3 custom-instructions text in place, so the exports and the infographic of a run without the control sentence said it had been used. Every run choice except run 3 now empties that field.

@@ -1413,6 +1413,32 @@ const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
 // reasoning fits far below it. An in-flight 402 is waited out instead of becoming an error.
 const OR_MAX_TOKENS = 16000;
 const OR_INFLIGHT_WAITS = [15, 30, 60, 90, 120];   // seconds
+// v1.5.6: adaptive gate for all OpenRouter calls (Christoph: detect it and slow down). It starts
+// at OR_GATE_MAX parallel calls; an in-flight 402 halves the limit, every OR_GATE_GROW successful
+// calls in a row raise it by one again. Waiting calls queue in order.
+const OR_GATE_MAX = 30, OR_GATE_GROW = 20;
+const orGate = { limit: OR_GATE_MAX, active: 0, waiting: [], okStreak: 0 };
+async function orAcquire() {
+  while (orGate.active >= orGate.limit) await new Promise(r => orGate.waiting.push(r));
+  orGate.active++;
+}
+function orRelease() {
+  orGate.active--;
+  if (orGate.active < orGate.limit) orGate.waiting.shift()?.();
+}
+function orSlowDown(model) {
+  const next = Math.max(1, Math.floor(Math.min(orGate.limit, orGate.active) / 2));
+  if (next < orGate.limit) send("LOG", { level: "warn", msg: `judge/openrouter: credit reserved by requests in flight (402 from ${model}) · parallel OpenRouter calls ${orGate.limit} → ${next}` });
+  orGate.limit = Math.min(orGate.limit, next);
+  orGate.okStreak = 0;
+}
+function orSuccess() {
+  if (orGate.limit < OR_GATE_MAX && ++orGate.okStreak >= OR_GATE_GROW) {
+    orGate.limit++; orGate.okStreak = 0;
+    send("LOG", { level: "info", msg: `judge/openrouter: no 402 for ${OR_GATE_GROW} calls · parallel OpenRouter calls → ${orGate.limit}` });
+    orGate.waiting.shift()?.();
+  }
+}
 const OR_NO_SCHEMA = new Set();   // models that have no provider with structured output
 const OR_STRICT_SCHEMA = (() => {
   const properties = Object.fromEntries(Object.entries(VERDICT_SCHEMA.properties).map(([k, v]) => [k, { type: v.type }]));
@@ -1459,13 +1485,16 @@ async function judgeWithOpenRouter(model, question, answer, key, customPrompt, r
   };
   let data;
   for (let i = 0; ; i++) {
-    try { data = await ask(); break; }
-    catch (e) {
-      if (!e.inflight || i >= OR_INFLIGHT_WAITS.length) throw e;
-      const s = OR_INFLIGHT_WAITS[i] + Math.random() * 10;
-      send("LOG", { level: "warn", msg: `judge/openrouter: ${model} 402, credit reserved by requests in flight · waiting ${s.toFixed(0)} s` });
-      await sleep(s * 1000);
-    }
+    await orAcquire();
+    let err = null;
+    try { data = await ask(); orSuccess(); }
+    catch (e) { err = e; if (e.inflight) orSlowDown(model); }
+    finally { orRelease(); }
+    if (!err) break;
+    if (!err.inflight || i >= OR_INFLIGHT_WAITS.length) throw err;
+    const s = OR_INFLIGHT_WAITS[i] + Math.random() * 10;
+    send("LOG", { level: "debug", msg: `  judge/openrouter: ${model} waits ${s.toFixed(0)} s before asking again` });
+    await sleep(s * 1000);
   }
   const choice = data.choices?.[0] || {};
   if (choice.finish_reason === "length") throw new Error(`openrouter (${model}): answer cut at the token limit`);

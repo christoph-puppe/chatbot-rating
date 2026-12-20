@@ -186,3 +186,27 @@ test("re-judge 'only missing': asks only judges without a valid verdict", async 
   assert.equal(out[0].scores["b/y"].completeness, 6); assert.equal(out[0].scores["a/x"].completeness, 9);
   assert.equal(out[2].scores["b/y"].completeness, 6);
 });
+
+test("OpenRouter gate: an in-flight 402 halves the parallel calls, all verdicts still arrive", async () => {
+  let inFlight = 0, peak = 0, peakAfter = 0, sawLimit = false, n = 0; const logs = [];
+  const src = readFileSync(new URL("../chatbot-benchmark/background.js", import.meta.url), "utf8").replace(/^import .*$/m, "");
+  const stub = new Proxy(function () {}, { get: (_t, k) => k === "then" ? () => {} : k === "getManifest" ? () => ({ version: "t" }) : stub, apply: () => stub });
+  const fetchImpl = async () => {
+    inFlight++; peak = Math.max(peak, inFlight); if (sawLimit) peakAfter = Math.max(peakAfter, inFlight);
+    await new Promise(r => setImmediate(r));
+    const over = inFlight > 8 && n++ < 3;   // the account allows 8 at a time, the first three overflows answer 402
+    inFlight--;
+    if (over) { sawLimit = true; return { ok: false, status: 402, text: async () => '{"error":{"message":"would exceed your available credits given your current in-flight requests","code":402}}' }; }
+    return orReply('{"completeness": 5, "precision": 5, "slop": 1, "reasoning": "r"}');
+  };
+  const bg = new Function("chrome", "fetch", "setInterval", `${src}\n;send = (t, p) => globalThis.__logs.push(p?.msg || "");\nreturn { judgeWithOpenRouter };`);
+  globalThis.__logs = logs;
+  const { judgeWithOpenRouter } = bg(stub, fetchImpl, () => 0);
+  const orig = globalThis.setTimeout; globalThis.setTimeout = fn => orig(fn, 0);
+  let out;
+  try { out = await Promise.all(Array.from({ length: 30 }, () => judgeWithOpenRouter("moonshotai/kimi-k3.1-pro", "Q", "A", "k", "", ""))); }
+  finally { globalThis.setTimeout = orig; }
+  assert.equal(out.filter(v => v.completeness === 5).length, 30);
+  assert.ok(logs.some(m => /parallel OpenRouter calls \d+ → \d+/.test(m)), "slow-down is logged");
+  assert.ok(peakAfter <= peak && peak > 8);
+});
