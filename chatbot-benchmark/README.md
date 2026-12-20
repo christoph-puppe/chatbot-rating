@@ -205,6 +205,8 @@ Chrome aggressively throttles background tabs (timers, animations, DOM updates).
 
 ## Version
 
+**v1.5.3** — The control sentence is visible before a run asks anything: the continue summary and the log say when a status puts it in front of every question (continue keeps a run's sentence, also for questions added from a file), a new run logs whether it is on, and warns when the pre-flight still says run 3 / custom instructions while no sentence is sent.
+
 **v1.5.2** — With an OpenRouter key the direct Gemini/Claude judges are unchecked by default (they only cost money as a cross-check). Once the user sets either checkbox, that choice is kept.
 
 **v1.5.1** — Default OpenRouter judges are now Kimi K3.1 Pro, GLM 5.4 and MiniMax M4 (stronger than the 1.5.0 defaults). MiniMax is a family of its own in `cr-methods.js`, so it counts as neutral and gets a proper tag.

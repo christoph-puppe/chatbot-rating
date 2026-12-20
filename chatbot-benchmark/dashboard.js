@@ -2017,6 +2017,11 @@ $("btn-start").addEventListener("click", async () => {
   $("btn-export").classList.add("hidden");
   $("btn-infographic").classList.add("hidden");
   setStatus("running", "running");
+  // v1.5.3: what the chatbots will really get, next to what the pre-flight says
+  const pfRun = $("pf-run")?.value || "", pfCi = $("pf-ci")?.value?.trim() || "";
+  if (config.systemMessage) log("warn", `control sentence ON: every question starts with „${config.systemMessage}“ (field "Chatbot System Message" in 01)`);
+  else log("info", "no control sentence: the questions go to the chatbots unchanged");
+  if (!config.systemMessage && (pfRun === "sysprompt" || pfCi)) log("warn", `pre-flight still says ${pfRun === "sysprompt" ? "\"Lauf 3 · Default + Systemprompt\"" : ""}${pfCi ? ` with custom instructions „${pfCi}“` : ""} · that is only a label for the exports, nothing is sent · set the pre-flight run to Default and empty the custom-instructions field, or the infographic will claim the sentence was used`);
   log("info", `starting · ${customQuestions?.length ? `${Math.min(sessionQuestions, customQuestions.length)} of ${customQuestions.length}` : config.count} questions · source=${customQuestions?.length ? "question file" : config.source}`);
 
   // open port
@@ -2176,6 +2181,9 @@ function resumeSummary() {
     `Status ${snap.run.runId} · saved ${snap.exportedAt ? new Date(snap.exportedAt).toLocaleString() : "?"} · v${snap.extVersion || "?"}\n` +
     `${qs.length} questions in the status${extra ? ` + ${extra} new from the question file = ${qs.length + extra}` : ""}\n` +
     `answers: ${Object.entries(counts).map(([k, v]) => `${v} ${k}`).join(", ") || "none"} (answered per bot: ${byBot})\n` +
+    // v1.5.3: a status of run 3 carries its control sentence; continue keeps it for every
+    // question it asks, also for questions added from a question file. Say so up front.
+    (snap.run?.config?.systemMessage ? `⚠ this run puts a control sentence in front of every question: „${snap.run.config.systemMessage}“ · continue keeps it · for a run without it start a new run under A\n` : "") +
     (totalOpen ? `continue asks the next ${Math.min(n, totalOpen)} of ${totalOpen} open questions${retry && (counts.error || counts.empty) ? " (error/empty answers count as open)" : ""}` : "nothing open — continue only re-judges missing judgements");
   $("resume-summary").classList.remove("hidden");
 }
@@ -2271,6 +2279,7 @@ $("btn-resume").addEventListener("click", async () => {
   $("btn-resume").disabled = true;
   setStatus("running", "running");
   log("info", `continuing run ${snap.run.runId} (${state.pendingStatusName}) · next ${sessionQuestions} open questions`);
+  if (snap.run?.config?.systemMessage) log("warn", `this run puts „${snap.run.config.systemMessage}“ in front of every question (saved in the status) · for a run without it start a new run under A`);
   const port = chrome.runtime.connect({ name: "dashboard" });
   state.port = port;
   port.onMessage.addListener(msg => handleBgMessage(msg));
