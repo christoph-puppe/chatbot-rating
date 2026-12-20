@@ -193,6 +193,8 @@ Chrome aggressively throttles background tabs (timers, animations, DOM updates).
 
 ## Version
 
+**v1.4.23** — Choose the bots of a run: a checkbox per bot in 02b pre-flight (stored as `productConfig[bot].enabled`, default on, applies to start and continue). Unchecked bots get no questions and their cells do not count as open. Results table, infographic, blind judge and export file names show only the bots of the run (e.g. a Claude-only run with a paid account); compare handles runs with different bots.
+
 **v1.4.22** — "max" preset matches what free accounts can select: Claude Sonnet 5.5 with effort "Extra", ChatGPT "Think", Gemini "Auto", Grok "Fast". The model check also compares Claude's reported effort.
 
 **v1.4.21** — Model check: every answer stores `modelCheck` {expected (pre-flight), reported (what the bot's API reports), mismatch, issues}. The log warns once per bot and session when they disagree, e.g. Claude "Extended Thinking" + memory off but `thinkingMode=auto memory=enabled`, ChatGPT "Thinking" but `gpt-6-mini (selected auto)`, Grok "4.7" but `grok-3`. Gemini reports only its mode label and is not checked. The adapters still do not switch modes: the pre-flight must describe what the chatbot really uses. The "max" preset for Grok is now "Fast" (the only mode a free account offers).

@@ -206,6 +206,14 @@ function updatePhase(phase, done, total) {
 
 // ===== results table =====
 const CHATBOTS = ["claude", "chatgpt", "gemini", "grok"];
+// v1.4.23: the bots of the results on screen (a Claude-only run shows Claude only); all four
+// while there are no answers yet.
+function activeBots() {
+  const seen = new Set();
+  for (const r of state.results || []) for (const a of r?.answers || []) seen.add(a.chatbot);
+  const xs = CHATBOTS.filter(cb => seen.has(cb));
+  return xs.length ? xs : CHATBOTS;
+}
 const M = globalThis.CR_METHODS;   // methodology helpers (shared with the service worker)
 
 // Back-compat shim: newer records carry an explicit status; older ones are derived.
@@ -268,6 +276,7 @@ async function saveProductConfig() {
   const customInstructions = $("pf-ci")?.value?.trim() || "";
   for (const cb of CHATBOTS) pc[cb] = {
     run, customInstructions,
+    enabled: $(`pf-${cb}-enabled`)?.checked !== false,   // v1.4.23: bot takes part in the run
     modelLabel: $(`pf-${cb}-model`)?.value?.trim() || "",
     level: $(`pf-${cb}-level`)?.value?.trim() || "",
     plan: $(`pf-${cb}-plan`)?.value?.trim() || "",
@@ -278,6 +287,7 @@ async function saveProductConfig() {
   };
   state.productConfig = pc;
   await chrome.storage.local.set({ productConfig: pc });
+  for (const cb of CHATBOTS) $(`pf-${cb}-enabled`)?.closest(".pf-row")?.classList.toggle("pf-off", !pc[cb].enabled);
 }
 function renderPreflight() {
   const body = $("preflight-body");
@@ -293,8 +303,8 @@ function renderPreflight() {
     </div>`;
   body.innerHTML = runRow + `<div id="pf-pauses" class="pf-row" style="display:none;grid-template-columns:88px 1fr auto"></div>` + CHATBOTS.map(cb => {
     const c = state.productConfig[cb] || {};
-    return `<div class="pf-row">
-      <b>${PF_LABELS[cb]}</b>
+    return `<div class="pf-row${c.enabled === false ? " pf-off" : ""}">
+      <label title="take part in the run · unchecked bots get no questions"><input type="checkbox" id="pf-${cb}-enabled" ${c.enabled === false ? "" : "checked"}> <b>${PF_LABELS[cb]}</b></label>
       <input id="pf-${cb}-model" placeholder="model / mode (e.g. Sonnet 5.5)" value="${pfEsc(c.modelLabel)}">
       <input id="pf-${cb}-level" placeholder="thinking level (e.g. medium, Expert)" value="${pfEsc(c.level)}">
       <input id="pf-${cb}-plan" placeholder="plan" value="${pfEsc(c.plan)}">
@@ -791,7 +801,7 @@ function buildSetup(valid, manifest) {
   const pc = mpc && Object.keys(mpc).length ? mpc : state.productConfig || {};
   const asked = [], judges = { gemini: [], claude: [] };
   const perBot = {};
-  for (const cb of CHATBOTS) {
+  for (const cb of activeBots()) {
     const answers = valid.flatMap(r => answersFor(r, cb));
     for (const a of answers) {
       if (a.askedAt) asked.push(a.askedAt);
@@ -826,18 +836,18 @@ const pfSearch = v => v === "on" ? "an" : v === "off" ? "aus" : "unbekannt";
 function buildSetupHtml(setup, questionCount) {
   const e = escapeHtml;
   const period = setup.from ? (fmtDay(setup.from) === fmtDay(setup.to) ? `am ${fmtDay(setup.from)}` : `vom ${fmtDay(setup.from)} bis ${fmtDay(setup.to)}`) : "";
-  const intro = `<p>${e(setup.runLabel)}. ${questionCount} Fragen${setup.questionSet ? ` aus dem Fragenkatalog <em>${e(setup.questionSet)}</em>` : ""}, gestellt ${period} über die Weboberflächen von Claude, ChatGPT, Gemini und Grok, jeweils in einem neuen Chat.</p>`;
+  const intro = `<p>${e(setup.runLabel)}. ${questionCount} Fragen${setup.questionSet ? ` aus dem Fragenkatalog <em>${e(setup.questionSet)}</em>` : ""}, gestellt ${period} über die Weboberfläche${activeBots().length === 1 ? "" : "n"} von ${(b => b.length > 1 ? b.slice(0, -1).join(", ") + " und " + b.at(-1) : b[0])(activeBots().map(cb => CHATBOT_LABELS[cb]))}, jeweils in einem neuen Chat.</p>`;
   const ci = setup.customInstructions
     ? `<p>In den Custom Instructions aller vier Chatbots stand: <em>„${e(setup.customInstructions)}“</em></p>`
     : (setup.run === "sysprompt" ? `<p>Lauf 3 ist angegeben, aber im Pre-flight fehlt der Text der Custom Instructions.</p>` : "");
-  const rows = CHATBOTS.map(cb => {
+  const rows = activeBots().map(cb => {
     const b = setup.perBot[cb], pf = b.preflight || {};
     const rep = b.reported.length ? b.reported.map(r => `${e(r.label)}${b.reported.length > 1 ? ` <span class="setup-n">${r.n}×</span>` : ""}`).join("<br>") : "keine Angabe";
     return `<tr><td>${e(b.label)}</td><td>${e(pf.plan || "?")}</td><td>${e(pf.modelLabel || "?")}</td><td>${e(pf.level || "?")}</td><td>${rep}</td><td>${pfSearch(pf.search)}</td><td>${pf.memoryOff ? "aus" : "nicht bestätigt"}</td></tr>`;
   }).join("");
-  const mixed = CHATBOTS.filter(cb => setup.perBot[cb].reported.length > 1).map(cb => setup.perBot[cb].label);
+  const mixed = activeBots().filter(cb => setup.perBot[cb].reported.length > 1).map(cb => setup.perBot[cb].label);
   const mixedNote = mixed.length ? `<p>${mixed.join(" und ")} ${mixed.length > 1 ? "haben" : "hat"} innerhalb des Laufs mit verschiedenen Modellen oder Modi geantwortet. Die Spalte „gemeldet“ zeigt, wie oft welches.</p>` : "";
-  const missing = CHATBOTS.filter(cb => !setup.perBot[cb].reported.length && setup.perBot[cb].answers).map(cb => setup.perBot[cb].label);
+  const missing = activeBots().filter(cb => !setup.perBot[cb].reported.length && setup.perBot[cb].answers).map(cb => setup.perBot[cb].label);
   const missingNote = missing.length ? `<p>Für ${missing.join(", ")} liegt keine Modellmeldung pro Antwort vor. Dort gilt nur der Pre-flight.</p>` : "";
   const j = (xs, fallback) => xs.length ? xs.map(x => e(x.label)).join(", ") : fallback;
   const judges = `<p>Bewertet haben ${j(setup.judges.gemini, "gemini-4-neon")} und ${j(setup.judges.claude, "claude-opus-5-5")}. Ein Judge bewertet nie ein Produkt aus seiner eigenen Modellfamilie; der Score ist der Mittelwert aus Vollständigkeit und Präzision auf einer Skala von 0 bis 10.</p>`;
@@ -858,7 +868,7 @@ function buildFacts(data) {
   const m = data.manifest || {};
   const perBot = {};
   const stats = botStats();
-  for (const cb of CHATBOTS) {
+  for (const cb of activeBots()) {
     const clean = M.cleanJudgesFor(cb);
     const comp = [], prec = [], cells = [], gap = [];
     for (const r of valid) {
@@ -898,7 +908,7 @@ function buildFacts(data) {
       mitReferenzantwort: valid.filter(r => r.reference).length, wiederholungenProFrage: m.reps || 1,
       zeitraum: { von: data.setup.from, bis: data.setup.to } },
     durchfuehrung: "Jede Frage wurde über die Weboberfläche jedes Chatbots in einem neuen Chat gestellt, mit dem Konto und Tarif aus dem Testaufbau.",
-    testaufbau: Object.fromEntries(CHATBOTS.map(cb => {
+    testaufbau: Object.fromEntries(activeBots().map(cb => {
       const b = data.setup.perBot[cb], pf = b.preflight || {};
       return [b.label, { tarif: pf.plan || null, modellLautPreflight: pf.modelLabel || null, thinking: pf.level || null,
         websuche: pfSearch(pf.search), memoryAus: !!pf.memoryOff, gemeldetProAntwort: b.reported }];
@@ -967,9 +977,9 @@ function buildInfographicData() {
 
   // per-question heatmap cells (clean score per (question, chatbot))
   const cellsByBot = {};
-  for (const cb of CHATBOTS) cellsByBot[cb] = [];
+  for (const cb of activeBots()) cellsByBot[cb] = [];
   for (const r of valid) {
-    for (const cb of CHATBOTS) {
+    for (const cb of activeBots()) {
       const entries = answersFor(r, cb);
       if (!entries.length) { cellsByBot[cb].push({ score: null, status: "empty", error: "no answer" }); continue; }
       const c = cellAggregate(r.question, cb, entries);
@@ -983,7 +993,7 @@ function buildInfographicData() {
   }
 
   // ranking by CLEAN cross-family score
-  const ranking = CHATBOTS.map(cb => {
+  const ranking = activeBots().map(cb => {
     const s = stats[cb];
     return {
       id: cb, label: CHATBOT_LABELS[cb],
@@ -1010,7 +1020,7 @@ function buildInfographicData() {
     questions: valid.map((r, idx) => ({
       question: r.question,
       url: r.article?.url || "",
-      cells: CHATBOTS.map(cb => cellsByBot[cb][idx]),
+      cells: activeBots().map(cb => cellsByBot[cb][idx]),
     })),
   };
 }
@@ -1032,7 +1042,7 @@ function buildLimitsHtml(limits) {
   if (!limits) return "";
   const e = escapeHtml, pf = buildRunManifest().productConfig || {};
   const t = iso => iso ? new Date(iso).toLocaleString("de-DE", { weekday: "short", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "?";
-  const rows = CHATBOTS.map(cb => {
+  const rows = activeBots().map(cb => {
     const hits = limits.log.filter(x => x.bot === cb).sort((a, b) => a.hitAt.localeCompare(b.hitAt));
     const u = limits.usage?.[cb];
     const tier = hits.at(-1)?.tier || pf[cb]?.plan || "?";
@@ -1152,7 +1162,7 @@ function buildInfographicHtml(data) {
 
   const heatRows = data.questions.map((q, i) => {
     const cells = q.cells.map((c, ci) => {
-      const cb = CHATBOTS[ci];
+      const cb = activeBots()[ci];
       if (c.score === null) {
         return `<td class="heat-cell empty" title="${escapeHtml(c.error)}">—</td>`;
       }
@@ -1553,8 +1563,8 @@ footer a { color: var(--accent); text-decoration: none; }
 
 <header class="hero">
   <div class="kicker hero-kicker">◐ &nbsp; CONSUMER CHATBOT PRODUCT BENCHMARK</div>
-  <h1>${data.questionCount} questions, 4 chatbots,<br><span class="accent">one ranking.</span></h1>
-  <p class="lede">Real questions sourced from <em>${data.source}</em>, sent through the consumer chat UIs of Claude, ChatGPT, Gemini and Grok. Answers judged by Gemini 4 Neon and Claude Opus 5.5 — with optional human override.</p>
+  <h1>${data.questionCount} questions, ${activeBots().length} chatbot${activeBots().length === 1 ? "" : "s"},<br><span class="accent">one ranking.</span></h1>
+  <p class="lede">Real questions sourced from <em>${data.source}</em>, sent through the consumer chat UI${activeBots().length === 1 ? "" : "s"} of ${(b => b.length > 1 ? b.slice(0, -1).join(", ") + " and " + b.at(-1) : b[0])(activeBots().map(cb => CHATBOT_LABELS[cb]))}. Answers judged by Gemini 4 Neon and Claude Opus 5.5 — with optional human override.</p>
   <div class="meta-row">
     <div class="meta-item"><div class="meta-label">run date</div><div class="meta-val">${data.runDate}</div></div>
     <div class="meta-item"><div class="meta-label">questions</div><div class="meta-val">${data.questionCount}</div></div>
@@ -1622,7 +1632,7 @@ ${slopSection}
     <thead>
       <tr>
         <th>Question</th>
-        ${CHATBOTS.map(cb => `<th style="color:${cbColors[cb]}">${CHATBOT_LABELS[cb]}</th>`).join("")}
+        ${activeBots().map(cb => `<th style="color:${cbColors[cb]}">${CHATBOT_LABELS[cb]}</th>`).join("")}
       </tr>
     </thead>
     <tbody>${heatRows}</tbody>
@@ -1696,7 +1706,7 @@ const slug = s => String(s || "").toLowerCase().normalize("NFKD").replace(/[\u03
 function exportBase(pc) {
   pc = pc && Object.keys(pc).length ? pc : state.productConfig || {};
   const run = slug(pc.claude?.run || Object.values(pc)[0]?.run) || "run";
-  const bots = CHATBOTS.map(cb => {
+  const bots = CHATBOTS.filter(cb => pc[cb]?.enabled !== false).map(cb => {
     const c = pc[cb] || {};
     return [cb, slug(c.plan), slug(c.modelLabel), slug(c.level)].filter(Boolean).join("-");
   });
@@ -1811,6 +1821,7 @@ $("question-file")?.addEventListener("change", async (e) => {
 // ===== run / messaging =====
 $("btn-start").addEventListener("click", async () => {
   if (state.running) return;
+  if (!CHATBOTS.some(cb => state.productConfig[cb]?.enabled !== false)) { log("err", "no chatbot checked in 02b pre-flight"); return; }
   await saveKeys();
 
   const fileInput = $("question-file");
@@ -2106,6 +2117,7 @@ $("question-file")?.addEventListener("change", () => setTimeout(resumeSummary, 3
 
 $("btn-resume").addEventListener("click", async () => {
   const snap = state.pendingStatus; if (!snap) return;
+  if (!CHATBOTS.some(cb => state.productConfig[cb]?.enabled !== false)) { log("err", "no chatbot checked in 02b pre-flight"); return; }
   if (state.running) { log("err", "stop the current run before continuing another"); return; }
   await saveKeys();
   const keys = { geminiKey: $("gemini-key")?.value?.trim() || "", claudeKey: $("claude-key")?.value?.trim() || "" };
@@ -2167,7 +2179,7 @@ function openBlindModal(index) {
 
   // Create a new mapping for this question, or use an existing one if we want consistency
   // Here we re-shuffle every time we open a question to prevent guessing
-  state.blindMapping = shuffleArray(CHATBOTS);
+  state.blindMapping = shuffleArray(activeBots());
 
   $("blind-q-text").textContent = `[${index + 1}/${validResults.length}] ` + r.question;
   $("blind-status-msg").textContent = "";

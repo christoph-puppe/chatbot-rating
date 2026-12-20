@@ -509,13 +509,18 @@ async function prepareQuestions(run) {
 }
 
 // ---------- phase: asking (fresh tab per question × chatbot) ----------
+// v1.4.23: the bots taking part in a run, from the pre-flight checkboxes (productConfig[bot].enabled,
+// default on). Unchecked bots get no tasks and their cells do not count as open.
+const runBots = config => CHATBOTS.filter(cb => config?.productConfig?.[cb.id]?.enabled !== false);
+
 async function runAsking(run, questions) {
   const { runId, config } = run;
   const reps = repsOf(config);
-  const total = questions.length * CHATBOTS.length * reps;
+  const bots = runBots(config);
+  const total = questions.length * bots.length * reps;
   const have = Object.keys((await lget(kAsk(runId))) || {}).length;
   send("PHASE", { phase: "asking", done: have, total });
-  send("LOG", { level: "info", msg: `asking ${total} tasks (${questions.length} × ${CHATBOTS.length} chatbots${reps > 1 ? " × " + reps + " reps" : ""})` });
+  send("LOG", { level: "info", msg: `asking ${total} tasks (${questions.length} × ${bots.length} chatbots: ${bots.map(cb => cb.label).join(", ")}${reps > 1 ? " × " + reps + " reps" : ""})` });
   const concurrency = Math.max(1, Math.min(40, config.maxConcurrent ?? config.concurrency ?? 8));
   // Session quota (multi-day runs): ask only the next `sessionQuestions` questions that still
   // have open cells. The pick is stored on the run, so a worker restart resumes the same set
@@ -524,8 +529,8 @@ async function runAsking(run, questions) {
   // A bot paused for more than 30 min (usage limit: Claude free tier hours, Grok credits days)
   // gets no tasks this session; its cells stay open for a later "continue".
   const cool = await getCooldowns();
-  const usable = CHATBOTS.filter(cb => (cool[cb.id] || 0) - Date.now() <= 30 * 60000);
-  const paused = CHATBOTS.filter(cb => !usable.includes(cb));
+  const usable = bots.filter(cb => (cool[cb.id] || 0) - Date.now() <= 30 * 60000);
+  const paused = bots.filter(cb => !usable.includes(cb));
   if (paused.length) send("LOG", { level: "warn", msg: `paused by usage limit, skipped this session: ${paused.map(cb => cb.label + " until " + new Date(cool[cb.id]).toLocaleString([], { weekday: "short", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })).join(", ")}` });
   if (config.sessionQuestions > 0) {
     if (!Array.isArray(run.sessionQis)) {
@@ -853,10 +858,11 @@ async function finishRun(run, questions) {
   const askMap = (await lget(kAsk(run.runId))) || {};
   const judgeMap = (await lget(kJudge(run.runId))) || {};
   const reps = repsOf(run.config);
-  const asked = qi => CHATBOTS.some(cb => askMap[taskKey(qi, cb.id, 0)]);
+  const bots = runBots(run.config);
+  const asked = qi => bots.some(cb => askMap[taskKey(qi, cb.id, 0)]);
   const openQ = questions.filter((_, qi) => !asked(qi)).length;
   // cells still missing in questions that were asked (e.g. a bot paused by its usage limit)
-  const openCells = questions.reduce((n, _, qi) => n + (asked(qi) ? CHATBOTS.reduce((k, cb) => k + Array.from({ length: reps }, (_, r) => r).filter(r => !askMap[taskKey(qi, cb.id, r)]).length, 0) : 0), 0);
+  const openCells = questions.reduce((n, _, qi) => n + (asked(qi) ? bots.reduce((k, cb) => k + Array.from({ length: reps }, (_, r) => r).filter(r => !askMap[taskKey(qi, cb.id, r)]).length, 0) : 0), 0);
   await driverPatch({ state: (openQ || openCells) ? "paused" : "done", finished: new Date().toISOString(), sessionQis: null });
   const run2 = (await lget(K_RUN)) || run;
   // Questions not asked yet (later sessions) are left out of the results instead of empty rows.
